@@ -1,0 +1,99 @@
+services:
+  - type: web
+    name: santo-backend-web
+    runtime: docker
+    plan: starter
+    region: oregon
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: PORT
+        value: "10000"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: santo-postgres
+          property: connectionString
+      - key: SANTO_SERVICE_TOKEN
+        sync: false
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: JWT_PUBLIC_KEY
+        sync: false
+      - key: JWT_JWKS_URL
+        sync: false
+      - key: EXCHANGE_CREDENTIALS_ENCRYPTION_KEY
+        sync: false
+      - key: BINANCE_API_KEY
+        sync: false
+      - key: BINANCE_API_SECRET
+        sync: false
+      - key: BINANCE_ENVIRONMENT
+        value: TESTNET
+      - key: AI_PROVIDER
+        value: NONE
+      - key: AI_API_KEY
+        sync: false
+      - key: TRADING_MODE
+        value: PAPER
+      - key: LIVE_TRADING_ENABLED
+        value: "false"
+      - key: EXPLICIT_LIVE_AUTHORIZATION
+        value: "false"
+      - key: FUTURES_ENABLED
+        value: "false"
+      - key: AUTOMATIC_TRADING_ENABLED
+        value: "false"
+      - key: RUN_BACKGROUND_WORKERS
+        value: "false"
+      - key: REDIS_URL
+        sync: false
+    startCommand: bash -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 10000 --proxy-headers --workers 1"
+
+  - type: worker
+    name: santo-backend-worker
+    runtime: docker
+    plan: starter
+    region: oregon
+    dockerfilePath: ./Dockerfile
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: santo-postgres
+          property: connectionString
+      - key: SANTO_SERVICE_TOKEN
+        sync: false
+      - key: EXCHANGE_CREDENTIALS_ENCRYPTION_KEY
+        sync: false
+      - key: BINANCE_API_KEY
+        sync: false
+      - key: BINANCE_API_SECRET
+        sync: false
+      - key: BINANCE_ENVIRONMENT
+        value: TESTNET
+      - key: AI_PROVIDER
+        value: NONE
+      - key: AI_API_KEY
+        sync: false
+      - key: TRADING_MODE
+        value: PAPER
+      - key: LIVE_TRADING_ENABLED
+        value: "false"
+      - key: FUTURES_ENABLED
+        value: "false"
+      - key: AUTOMATIC_TRADING_ENABLED
+        value: "false"
+      - key: REDIS_URL
+        sync: false
+    startCommand: bash -c "alembic upgrade head && python -m app.workers.run"
+
+databases:
+  - name: santo-postgres
+    databaseName: santo
+    user: santo_admin
+    plan: starter
+    postgresMajorVersion: "16"
+    ipAllowList: []

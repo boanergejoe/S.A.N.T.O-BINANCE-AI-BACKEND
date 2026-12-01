@@ -1,0 +1,80 @@
+"""Base44 endpoint smoke tests with consistent response envelopes."""
+from __future__ import annotations
+
+from app.config import settings
+from app.intelligence.signal_generator import SignalDraft
+from decimal import Decimal
+from tests.conftest import auth_headers
+
+
+async def test_dashboard_shape(client):
+    response = await client.get("/api/v1/dashboard/overview", headers=auth_headers())
+    assert response.status_code == 200
+    data = response.json()["data"]
+    for key in ("trading_mode", "bot_status", "account_balance", "available_balance",
+                "unrealized_pnl", "realized_pnl", "open_positions", "daily_loss",
+                "connection_status", "last_updated"):
+        assert key in data
+    assert data["trading_mode"] == "PAPER"
+    assert data["account_balance"] == "50.00000000"
+
+
+async def test_core_read_endpoints(client):
+    headers = auth_headers()
+    paths = [
+        "/api/v1/portfolio", "/api/v1/portfolio/balances", "/api/v1/bot/status",
+        "/api/v1/signals", "/api/v1/orders", "/api/v1/positions",
+        "/api/v1/trades/history", "/api/v1/trades/performance",
+        "/api/v1/risk/report", "/api/v1/risk/settings", "/api/v1/settings",
+        "/api/v1/notifications", "/api/v1/reports/summary",
+        "/api/v1/reports/strategy-performance", "/api/v1/exchange/status",
+        "/api/v1/dashboard/performance", "/api/v1/health",
+    ]
+    for path in paths:
+        response = await client.get(path, headers=headers)
+        assert response.status_code == 200, (path, response.text)
+        assert response.json()["status"] == "success"
+
+
+async def test_secret_never_returned(client):
+    response = await client.get("/api/v1/exchange/status", headers=auth_headers())
+    assert response.status_code == 200
+    assert settings.santo_service_token not in response.text
+    assert "api_secret" not in response.text
+
+
+async def test_settings_gate_rejects_live_mode(client):
+    response = await client.put("/api/v1/settings", headers=auth_headers(), json={"trading_mode": "LIVE"})
+    assert response.status_code == 409
+
+
+async def test_pagination_envelope(client):
+    response = await client.get("/api/v1/orders?page=2&page_size=10", headers=auth_headers())
+    data = response.json()["data"]
+    assert data["page"] == 2 and data["page_size"] == 10 and data["items"] == []
+
+
+async def test_signal_analysis_endpoint(client, monkeypatch):
+    draft = SignalDraft(symbol="BTCUSDT", market="SPOT", signal="HOLD", strategy="NO_TRADE",
+                        confidence=Decimal("0"), risk_status="NOT_APPROVED",
+                        reason="Waiting for validated market conditions", status="OK")
+
+    async def fake_generate(*args, **kwargs):
+        return draft
+
+    monkeypatch.setattr("app.api.signals.signal_generator.generate", fake_generate)
+    response = await client.post("/api/v1/signals/analyse", headers=auth_headers(),
+                                 json={"symbol": "BTCUSDT"})
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["signal"] == "HOLD"
+    assert data["risk_status"] == "NOT_APPROVED"
+    assert data["entry_price"] is None
+
+
+async def test_cors_rejects_unconfigured_origin(client):
+    response = await client.options("/api/v1/portfolio", headers={
+        "Origin": "https://evil.example",
+        "Access-Control-Request-Method": "GET",
+    })
+    assert response.headers.get("access-control-allow-origin") is None

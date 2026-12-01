@@ -1,0 +1,314 @@
+"""Controlled execution pipeline. No order is submitted before independent risk approval."""
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from decimal import Decimal
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import Settings, settings as global_settings
+from app.core.exceptions import (
+    DataUnavailableError, EmergencyStopError, ExchangeError, NotConfiguredError,
+    RiskRejectedError, ValidationError,
+)
+from app.core.logging import logger
+from app.database.models import (
+    AuditLog, IdempotencyRecord, PaperAccount, TradingOrder, User,
+)
+from app.dependencies import check_not_emergency, ensure_bot_status, ensure_paper_account
+from app.exchange.binance_client import BinanceClient, client_order_id
+from app.exchange.binance_futures import BinanceFuturesAdapter
+from app.exchange.binance_spot import BinanceSpotAdapter
+from app.exchange.exchange_validator import SymbolRules, parse_symbol_rules
+from app.execution.paper_engine import paper_engine
+from app.execution.position_manager import position_manager
+from app.execution.protective_orders import protective_orders
+from app.risk.risk_manager import RiskDecision, RiskManager, TradeProposal, risk_manager
+from app.intelligence.technical_analysis import to_decimal
+
+
+@dataclass
+class ExecutionRequest:
+    symbol: str
+    market_type: str = "SPOT"
+    side: str = "BUY"
+    order_type: str = "MARKET"
+    quantity: Decimal | None = None
+    price: Decimal | None = None
+    stop_loss: Decimal | None = None
+    take_profit: Decimal | None = None
+    signal_id: int | None = None
+    idempotency_key: str | None = None
+    strategy_name: str | None = None
+    market_price: Decimal | None = None
+    rules: SymbolRules | None = None
+    execution_mode: str | None = None
+    source: str = "MANUAL"
+
+
+def synthetic_rules(symbol: str) -> SymbolRules:
+    """Conservative engineering limits for paper mode when exchange info is unreachable."""
+    return SymbolRules(symbol, "TRADING", symbol[:-4], "USDT", Decimal("0.00000001"),
+                       Decimal("0.00000001"), Decimal("0.00000001"), Decimal("1000000"),
+                       Decimal("5"))
+
+
+def derive_idempotency(user_id: int, request: ExecutionRequest) -> str:
+    if request.idempotency_key:
+        return request.idempotency_key
+    raw = f"{user_id}|{request.symbol}|{request.market_type}|{request.side}|{request.order_type}|" \
+          f"{request.quantity}|{request.price}|{request.signal_id}"
+    return "auto_" + hashlib.sha256(raw.encode()).hexdigest()[:32]
+
+
+class OrderManager:
+    def __init__(self, config: Settings | None = None, risk: RiskManager | None = None,
+                 client: BinanceClient | None = None, spot_adapter=None, futures_adapter=None):
+        self.config = config or global_settings
+        self.risk = risk or risk_manager
+        self.client = client
+        self.spot_adapter = spot_adapter
+        self.futures_adapter = futures_adapter
+
+    def _mode(self, request: ExecutionRequest) -> str:
+        if request.execution_mode:
+            return request.execution_mode.upper()
+        if request.market_type.upper() == "FUTURES":
+            return "LIVE" if self.config.futures_trading_allowed else self.config.trading_mode
+        return self.config.trading_mode
+
+    async def _price(self, request: ExecutionRequest, mode: str) -> Decimal:
+        if request.market_price is not None:
+            return to_decimal(request.market_price)
+        market = request.market_type.upper()
+        client = self.client or BinanceClient(environment=self.config.binance_environment)
+        owns = self.client is None
+        try:
+            payload = await client.ticker_price(request.symbol, market)
+            return to_decimal(payload["price"])
+        except Exception as exc:
+            raise DataUnavailableError(
+                f"No validated market price for {request.symbol}; order not placed",
+                details={"reason": type(exc).__name__},
+            ) from exc
+        finally:
+            if owns:
+                await client.aclose()
+
+    async def _rules(self, request: ExecutionRequest, mode: str) -> SymbolRules:
+        if request.rules is not None:
+            return request.rules
+        client = self.client or BinanceClient(environment=self.config.binance_environment)
+        owns = self.client is None
+        try:
+            info = await client.exchange_info(request.market_type.upper(), request.symbol)
+            return parse_symbol_rules(info, request.symbol)
+        except Exception as exc:
+            if mode == "PAPER":
+                logger.warning("Using conservative synthetic rules for paper symbol %s", request.symbol)
+                return synthetic_rules(request.symbol)
+            raise ExchangeError(f"Exchange symbol rules unavailable: {type(exc).__name__}") from exc
+        finally:
+            if owns:
+                await client.aclose()
+
+    def _adapter(self, request: ExecutionRequest):
+        if request.market_type.upper() == "FUTURES":
+            if not self.config.futures_trading_allowed:
+                raise NotConfiguredError("Futures trading is disabled")
+            return self.futures_adapter or BinanceFuturesAdapter()
+        return self.spot_adapter or BinanceSpotAdapter()
+
+    async def _replay(self, db: AsyncSession, user_id: int, key: str) -> dict | None:
+        record = (await db.execute(select(IdempotencyRecord).where(
+            IdempotencyRecord.user_id == user_id, IdempotencyRecord.key == key,
+            IdempotencyRecord.scope == "order",
+        ))).scalar_one_or_none()
+        if record is None:
+            return None
+        payload = dict(record.response)
+        payload["idempotent_replay"] = True
+        return payload
+
+    async def execute(self, db: AsyncSession, user: User, request: ExecutionRequest) -> dict:
+        request.symbol = request.symbol.upper().replace("/", "").replace("_", "")
+        request.market_type = request.market_type.upper()
+        request.side = request.side.upper()
+        request.order_type = request.order_type.upper()
+        if request.side not in ("BUY", "SELL"):
+            raise ValidationError("Side must be BUY or SELL")
+        if request.order_type not in ("MARKET", "LIMIT"):
+            raise ValidationError("Only MARKET and LIMIT orders are supported")
+        if request.order_type == "LIMIT" and (request.price is None or request.price <= 0):
+            raise ValidationError("LIMIT orders require a positive price")
+
+        key = derive_idempotency(user.id, request)
+        replay = await self._replay(db, user.id, key)
+        if replay is not None:
+            return replay
+        await check_not_emergency(user, db)
+        status = await ensure_bot_status(user.id, db)
+        mode = self._mode(request)
+        price = await self._price(request, mode)
+        rules = await self._rules(request, mode)
+        reference = request.price if request.order_type == "LIMIT" and request.price else price
+
+        available_balance = None
+        if mode == "PAPER" and request.side == "BUY" and reference > 0:
+            account = await ensure_paper_account(user.id, db)
+            available_balance = to_decimal(account.cash_balance) / reference
+
+        proposal = TradeProposal(
+            symbol=request.symbol, market_type=request.market_type, side=request.side,
+            entry_price=reference, stop_loss=request.stop_loss, take_profit=request.take_profit,
+            quantity=request.quantity, rules=rules, strategy_name=request.strategy_name,
+            execution_mode=mode,
+        )
+        equity = await (self._paper_equity(db, user) if mode == "PAPER"
+                        else self._equity(db, user, mode))
+        decision: RiskDecision = await self.risk.validate(
+            db=db, user=user, proposal=proposal, equity=equity, rules=rules,
+            available_asset_balance=available_balance,
+        )
+
+        if request.quantity is not None and request.quantity > decision.quantity:
+            decision = RiskDecision(False, "Requested quantity exceeds the approved risk budget",
+                                    checks={"requested_vs_approved": False}, limits=decision.limits)
+        await self.risk.reject_and_persist(db, user, decision, equity, proposal)
+
+        if not decision.approved:
+            order = TradingOrder(
+                user_id=user.id, signal_id=request.signal_id, idempotency_key=key,
+                symbol=request.symbol, market_type=request.market_type, side=request.side,
+                order_type=request.order_type, quantity=request.quantity or decision.quantity,
+                price=reference, status="REJECTED", execution_mode=mode, simulated=mode == "PAPER",
+                reject_reason=decision.reason, strategy_name=request.strategy_name,
+            )
+            db.add(order)
+            await db.flush()
+            db.add(IdempotencyRecord(user_id=user.id, key=key, scope="order",
+                                     response={"order_id": order.id, "status": "REJECTED",
+                                               "reason": decision.reason}))
+            db.add(AuditLog(user_id=user.id, action="ORDER_REJECTED", resource_type="order",
+                            resource_id=str(order.id), status="REJECTED", details={"reason": decision.reason}))
+            await db.flush()
+            raise RiskRejectedError(decision.reason,
+                                    details={"order_id": order.id, "checks": decision.checks,
+                                             "limits": {k: str(v) for k, v in decision.limits.items()}})
+
+        quantity = decision.quantity
+        order = TradingOrder(
+            user_id=user.id, signal_id=request.signal_id, idempotency_key=key,
+            symbol=request.symbol, market_type=request.market_type, side=request.side,
+            order_type=request.order_type, quantity=quantity, price=reference,
+            status="PENDING", execution_mode=mode, simulated=mode == "PAPER",
+            fees=decision.fees, slippage=decision.slippage, strategy_name=request.strategy_name,
+        )
+        db.add(order)
+        await db.flush()
+
+        try:
+            if mode == "PAPER":
+                fill = paper_engine.fill(side=request.side, order_type=request.order_type,
+                                         reference_price=price, quantity=quantity,
+                                         limit_price=request.price)
+                fill_price = fill.fill_price
+                order.status = "FILLED"
+                order.price = fill_price
+                order.fees = fill.fees
+                order.slippage = fill.slippage
+                account = await ensure_paper_account(user.id, db)
+                if request.side == "BUY":
+                    account.cash_balance = to_decimal(account.cash_balance) - fill.notional - fill.fees
+            else:
+                adapter = self._adapter(request)
+                params: dict = {"quantity": str(quantity), "idempotencyKey": key}
+                if request.order_type == "LIMIT":
+                    params["price"] = str(request.price)
+                    params["timeInForce"] = "GTC"
+                if request.market_type == "FUTURES":
+                    params["reduceOnly"] = "false"
+                cid = client_order_id("ORDER", key, request.symbol, request.side)
+                order.client_order_id = cid
+                try:
+                    result = await adapter.place_order(request.symbol, request.side,
+                                                       request.order_type, params)
+                    order.exchange_order_id = str(result.get("orderId", "")) or None
+                    order.status = "SUBMITTED"
+                    fill_price = to_decimal(result.get("avgPrice") or result.get("price") or reference)
+                except Exception as exc:
+                    # Never blindly retry an order with unknown execution status. Reconcile first.
+                    try:
+                        found = await adapter.query_order(request.symbol, client_order_id=cid)
+                        order.exchange_order_id = str(found.get("orderId", ""))
+                        order.status = "SUBMITTED" if found.get("status") in ("NEW", "PARTIALLY_FILLED") else "FILLED"
+                        fill_price = to_decimal(found.get("price") or reference)
+                    except Exception:
+                        order.status = "UNKNOWN"
+                        fill_price = reference
+                        await self.risk.reject_and_persist(
+                            db, user,
+                            RiskDecision(False, "Order status unknown after submit; manual reconciliation required",
+                                         checks={"reconciliation": False}, limits=decision.limits),
+                            equity, proposal,
+                        )
+                        raise ExchangeError("Order submission status unknown; reconciled as UNKNOWN",
+                                            details={"client_order_id": cid, "cause": type(exc).__name__})
+        except (DataUnavailableError, NotConfiguredError, ExchangeError):
+            await db.flush()
+            raise
+
+        position = await position_manager.open(db, user.id, order, fill_price,
+                                               request.stop_loss, request.take_profit)
+        protective = await protective_orders.place(
+            db, user, position, request.stop_loss, request.take_profit, mode, self.futures_adapter
+        )
+        order.status = "FILLED" if mode == "PAPER" else order.status
+        status.last_trade = datetime.now(timezone.utc)
+        status.last_heartbeat = datetime.now(timezone.utc)
+        db.add(AuditLog(user_id=user.id, action="ORDER_SUBMITTED", resource_type="order",
+                        resource_id=str(order.id), details={
+                            "symbol": request.symbol, "side": request.side, "mode": mode,
+                            "quantity": str(quantity), "simulated": order.simulated,
+                            "protective_status": protective, "source": request.source,
+                        }))
+        response = {
+            "order_id": order.id, "position_id": position.id, "status": order.status,
+            "execution_mode": mode, "simulated": order.simulated,
+            "symbol": request.symbol, "side": request.side, "quantity": str(quantity),
+            "fill_price": str(fill_price), "fees": str(order.fees),
+            "risk_decision": decision.to_dict(), "protective_status": protective,
+            "idempotency_key": key, "idempotent_replay": False,
+        }
+        db.add(IdempotencyRecord(user_id=user.id, key=key, scope="order", response=response))
+        await db.flush()
+        return response
+
+    async def _paper_equity(self, db: AsyncSession, user: User) -> Decimal:
+        account = await ensure_paper_account(user.id, db)
+        positions = await position_manager_open_positions(db, user.id)
+        unrealized = sum((p.unrealized_pnl for p in positions), Decimal("0"))
+        return to_decimal(account.cash_balance) + unrealized
+
+    async def _equity(self, db: AsyncSession, user: User, mode: str) -> Decimal:
+        adapter = BinanceSpotAdapter() if user else None
+        if mode == "TESTNET" and adapter:
+            return await adapter.equity()
+        if mode == "LIVE":
+            if not self.config.live_trading_allowed:
+                raise NotConfiguredError("Live trading not authorized")
+            return await BinanceSpotAdapter().equity()
+        return await self._paper_equity(db, user)
+
+
+async def position_manager_open_positions(db: AsyncSession, user_id: int):
+    from app.database.models import TradingPosition
+    return (await db.execute(select(TradingPosition).where(
+        TradingPosition.user_id == user_id, TradingPosition.status == "OPEN"
+    ))).scalars().all()
+
+
+order_manager = OrderManager()
