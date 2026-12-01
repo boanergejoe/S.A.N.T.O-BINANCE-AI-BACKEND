@@ -66,6 +66,12 @@ services:
           property: connectionString
       - key: SANTO_SERVICE_TOKEN
         sync: false
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: JWT_PUBLIC_KEY
+        sync: false
+      - key: JWT_JWKS_URL
+        sync: false
       - key: EXCHANGE_CREDENTIALS_ENCRYPTION_KEY
         sync: false
       - key: BINANCE_API_KEY

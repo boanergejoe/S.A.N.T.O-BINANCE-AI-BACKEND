@@ -41,7 +41,7 @@ Set in **both** web and worker services:
 - `EXCHANGE_CREDENTIALS_ENCRYPTION_KEY` — Fernet key. Changing it invalidates stored credentials.
 - `JWT_PUBLIC_KEY` or `JWT_JWKS_URL` — Base44 identity token verification.
 - `JWT_AUDIENCE`, `JWT_ISSUER` — if used by your identity provider.
-- `ALLOWED_ORIGINS` — exact Base44 origins (web service).
+- `ALLOWED_ORIGINS` — exact Base44 origins, e.g. `https://santo-trade-pulse.base44.app`. Required in **both** services by production config validation.
 
 Optional: `AI_PROVIDER=OPENAI_COMPATIBLE`, `AI_API_KEY`, `AI_MODEL`, `AI_BASE_URL`, `REDIS_URL`, `BINANCE_API_KEY`, `BINANCE_API_SECRET`.
 
