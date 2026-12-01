@@ -34,18 +34,24 @@ python -c "import secrets; print(secrets.token_hex(32))"
 python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 ```
 
-Set in **both** web and worker services:
+The blueprint sets these non-secret values in **both** services automatically:
 
-- `DATABASE_URL` — automatically injected from the managed database.
+- `DATABASE_URL` — injected from the managed PostgreSQL database.
+- `ALLOWED_ORIGINS` — exact Base44 origin, `https://santo-trade-pulse.base44.app`. Production config validation requires it.
+- `JWT_JWKS_URL` — Clerk JWKS endpoint, `https://discrete-raccoon-2047.clerk.accounts.dev/.well-known/jwks.json`.
+- `JWT_ALGORITHM=RS256`.
+- `JWT_ISSUER` — matches the token `iss` claim: `https://discrete-raccoon-2047.clerk.accounts.dev`.
+
+Set these secrets in **both** web and worker dashboards:
+
 - `SANTO_SERVICE_TOKEN` — same value configured in Base44 backend functions.
 - `EXCHANGE_CREDENTIALS_ENCRYPTION_KEY` — Fernet key. Changing it invalidates stored credentials.
-- `JWT_PUBLIC_KEY` or `JWT_JWKS_URL` — Base44 identity token verification.
-- `JWT_AUDIENCE`, `JWT_ISSUER` — if used by your identity provider.
-- `ALLOWED_ORIGINS` — exact Base44 origins, e.g. `https://santo-trade-pulse.base44.app`. Required in **both** services by production config validation.
+
+Do not set `JWT_PUBLIC_KEY`: it takes precedence and would bypass Clerk JWKS. If you switch to a PEM key instead, set `JWT_PUBLIC_KEY` only (with PEM headers or literal `\n` escapes) and remove `JWT_JWKS_URL`. `JWT_AUDIENCE` must be set only when your tokens include an `aud` claim; default Clerk session tokens do **not**, so leave it empty or setting it would reject valid tokens.
 
 Optional: `AI_PROVIDER=OPENAI_COMPATIBLE`, `AI_API_KEY`, `AI_MODEL`, `AI_BASE_URL`, `REDIS_URL`, `BINANCE_API_KEY`, `BINANCE_API_SECRET`.
 
-Keep safety values on the web and worker: `TRADING_MODE=PAPER`, `BINANCE_ENVIRONMENT=TESTNET`, `LIVE_TRADING_ENABLED=false`, `FUTURES_ENABLED=false`, `AUTOMATIC_TRADING_ENABLED=false`, `RUN_BACKGROUND_WORKERS=false` for web (workers run in the worker service).
+Keep safety values on the web and worker: `TRADING_MODE=PAPER`, `BINANCE_ENVIRONMENT=TESTNET`, `LIVE_TRADING_ENABLED=false`, `EXPLICIT_LIVE_AUTHORIZATION=false`, `WITHDRAWALS_ENABLED=false`, `FUTURES_ENABLED=false`, `AUTOMATIC_TRADING_ENABLED=false`. Use `RUN_BACKGROUND_WORKERS=false` on web (workers run in the worker service).
 
 ## 4. Verify deployment
 

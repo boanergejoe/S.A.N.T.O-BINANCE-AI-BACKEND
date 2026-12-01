@@ -4,7 +4,7 @@
 
 - `SANTO_SERVICE_TOKEN` (≥24 chars, recommend 64 hex) authenticates Base44 backend functions. Stored only in environment variables of both services and Base44 backend config. Constant-time comparison is used.
 - End users are identified by a signed short-lived assertion (`X-Santo-User-Assertion`) or a verified Base44 identity token (`Authorization: Bearer`). Raw user ids in bodies/queries are ignored.
-- `JWT_PUBLIC_KEY` / `JWT_JWKS_URL` verify Base44 identity tokens. `DEV_JWT_SECRET` works only outside production and is rejected in production.
+- `JWT_PUBLIC_KEY` / `JWT_JWKS_URL` verify Base44 identity tokens. Set exactly one: `JWT_PUBLIC_KEY` takes precedence, so leaving it set would bypass Clerk JWKS. For Clerk session tokens use `JWT_JWKS_URL`, set `JWT_ISSUER` to the Clerk Frontend API URL, and leave `JWT_AUDIENCE` empty because those tokens have no `aud` claim. `DEV_JWT_SECRET` works only outside production and is rejected in production.
 - `EXCHANGE_CREDENTIALS_ENCRYPTION_KEY` is a Fernet key used for authenticated encryption at rest. Decrypted values are never logged or returned. Losing/rotating the key makes stored credentials unreadable — reconnect them.
 - AI provider key and Binance credentials stay server-side. No credential is ever included in an API response or frontend JavaScript.
 

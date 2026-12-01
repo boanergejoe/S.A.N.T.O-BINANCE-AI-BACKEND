@@ -46,7 +46,7 @@ The smoke test covers: public health, Swagger docs, authenticated dashboard, sig
 Set in Render dashboard only (never in `render.yaml`, GitHub, frontend JS or chat):
 
 - `SANTO_SERVICE_TOKEN` — random 64-hex string; at least 24 chars.
-- `JWT_PUBLIC_KEY` **or** `JWT_JWKS_URL` — verifies optional Base44 identity tokens.
+- `JWT_JWKS_URL` — verifies optional Clerk identity tokens. Leave `JWT_PUBLIC_KEY` empty because it takes precedence; set `JWT_ISSUER` to the Clerk Frontend API URL and leave `JWT_AUDIENCE` empty for default Clerk session tokens.
 - `EXCHANGE_CREDENTIALS_ENCRYPTION_KEY` — Fernet key for encrypting per-user Binance keys at rest.
 - `DATABASE_URL` — supplied automatically by Render's PostgreSQL database.
 - Optional: `BINANCE_API_KEY`, `BINANCE_API_SECRET`, `AI_API_KEY`, `REDIS_URL`.
@@ -81,7 +81,7 @@ Base44 backend functions (never browser code) must call:
 Base URL:  <Render web service URL>
 Header:    X-Santo-Service-Token: <SANTO_SERVICE_TOKEN>
 Header:    X-Santo-User-Assertion: <HS256 JWT signed with SANTO_SERVICE_TOKEN>
-Optional:  Authorization: Bearer <Base44 identity token>  (verified when JWT_PUBLIC_KEY/JWKS is set)
+Optional:  Authorization: Bearer <Clerk identity token>  (verified via JWT_JWKS_URL + JWT_ISSUER; JWT_PUBLIC_KEY stays empty)
 ```
 
 Assertion claims:

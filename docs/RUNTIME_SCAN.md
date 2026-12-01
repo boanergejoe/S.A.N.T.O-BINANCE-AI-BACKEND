@@ -59,3 +59,5 @@ Authenticated endpoints verified:
 The application starts, serves its API documentation, uses the expected paper-only safety posture, exposes the full expected route surface, and enforces authentication/RBAC. Combined with `docs/TEST_REPORT.md` (51 passing tests, including a paper fill and worker recovery), no missing implementation stubs were found in the delivered backend.
 
 A second runtime scan was performed after the audit fixes: all HTTP checks remained green, and a production-config simulation with `ALLOWED_ORIGINS=https://santo-trade-pulse.base44.app` plus JWT/token/encryption settings validated successfully while keeping live and futures disabled.
+
+A third environment-only review confirmed no relevant variables are set in the local process/user/machine scopes and no `.env` file exists. `.env.example` is now a valid development template: exact Base44 origin, Clerk JWKS-only verification (empty `JWT_PUBLIC_KEY`, correct `JWT_ISSUER`, empty `JWT_AUDIENCE`). `render.yaml` now sets those public values automatically for web and worker, keeps safety gates explicit on both, and leaves only secrets as `sync: false`.

@@ -18,11 +18,15 @@ services:
       - key: SANTO_SERVICE_TOKEN
         sync: false
       - key: ALLOWED_ORIGINS
-        sync: false
-      - key: JWT_PUBLIC_KEY
-        sync: false
+        value: https://santo-trade-pulse.base44.app
+      # Clerk session tokens are verified through JWKS. JWT_PUBLIC_KEY takes
+      # precedence, so do not set it while JWT_JWKS_URL is configured.
       - key: JWT_JWKS_URL
-        sync: false
+        value: https://discrete-raccoon-2047.clerk.accounts.dev/.well-known/jwks.json
+      - key: JWT_ALGORITHM
+        value: RS256
+      - key: JWT_ISSUER
+        value: https://discrete-raccoon-2047.clerk.accounts.dev
       - key: EXCHANGE_CREDENTIALS_ENCRYPTION_KEY
         sync: false
       - key: BINANCE_API_KEY
@@ -40,6 +44,8 @@ services:
       - key: LIVE_TRADING_ENABLED
         value: "false"
       - key: EXPLICIT_LIVE_AUTHORIZATION
+        value: "false"
+      - key: WITHDRAWALS_ENABLED
         value: "false"
       - key: FUTURES_ENABLED
         value: "false"
@@ -67,11 +73,15 @@ services:
       - key: SANTO_SERVICE_TOKEN
         sync: false
       - key: ALLOWED_ORIGINS
-        sync: false
-      - key: JWT_PUBLIC_KEY
-        sync: false
+        value: https://santo-trade-pulse.base44.app
+      # Clerk session tokens are verified through JWKS. JWT_PUBLIC_KEY takes
+      # precedence, so do not set it while JWT_JWKS_URL is configured.
       - key: JWT_JWKS_URL
-        sync: false
+        value: https://discrete-raccoon-2047.clerk.accounts.dev/.well-known/jwks.json
+      - key: JWT_ALGORITHM
+        value: RS256
+      - key: JWT_ISSUER
+        value: https://discrete-raccoon-2047.clerk.accounts.dev
       - key: EXCHANGE_CREDENTIALS_ENCRYPTION_KEY
         sync: false
       - key: BINANCE_API_KEY
@@ -87,6 +97,10 @@ services:
       - key: TRADING_MODE
         value: PAPER
       - key: LIVE_TRADING_ENABLED
+        value: "false"
+      - key: EXPLICIT_LIVE_AUTHORIZATION
+        value: "false"
+      - key: WITHDRAWALS_ENABLED
         value: "false"
       - key: FUTURES_ENABLED
         value: "false"

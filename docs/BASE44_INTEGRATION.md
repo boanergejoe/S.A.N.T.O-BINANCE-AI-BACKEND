@@ -22,7 +22,7 @@ The browser must never hold backend secrets. Base44 **backend functions** call t
 ```
 X-Santo-Service-Token: <SANTO_SERVICE_TOKEN>
 X-Santo-User-Assertion: <signed JWT>
-Authorization: Bearer <Base44 identity token>   # optional second layer; verified when JWT_PUBLIC_KEY/JWKS is configured
+Authorization: Bearer <Clerk identity token>   # optional second layer; verified via JWT_JWKS_URL + JWT_ISSUER
 ```
 
 Raw user ids are **never** accepted from request bodies or query strings. The backend derives `user_id` from the verified assertion or a verified identity token. A service token alone has no end-user context and cannot access user data endpoints.
