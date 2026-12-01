@@ -11,7 +11,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api.router import api_router
+from app.api.router import api_router, ok
 from app.api.health import health
 from app.config import settings
 from app.core.exceptions import RateLimitError, SantoError
@@ -75,7 +75,7 @@ def _prune_rate_buckets(now: float) -> None:
 
 @app.middleware("http")
 async def rate_limit(request: Request, call_next):
-    if request.url.path in ("/health", "/docs", "/redoc", "/openapi.json"):
+    if request.url.path in ("/", "/health", "/docs", "/redoc", "/openapi.json"):
         return await call_next(request)
     now = time.monotonic()
     _prune_rate_buckets(now)
@@ -112,6 +112,12 @@ async def unhandled_error_handler(request: Request, exc: Exception) -> JSONRespo
         "error": {"code": "INTERNAL_ERROR", "message": "Internal server error",
                   "details": {"path": request.url.path}},
     })
+
+
+@app.get("/", include_in_schema=False)
+async def index() -> dict:
+    """Small public landing response so the service root is not a 404."""
+    return ok({"docs": "/docs", "health": "/health"})
 
 
 @app.get("/health", tags=["system"])

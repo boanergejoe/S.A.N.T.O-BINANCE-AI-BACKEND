@@ -7,6 +7,16 @@ from decimal import Decimal
 from tests.conftest import auth_headers
 
 
+async def test_root_is_not_a_404(client):
+    response = await client.get("/")
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "success",
+        "data": {"docs": "/docs", "health": "/health"},
+        "meta": None,
+    }
+
+
 async def test_dashboard_shape(client):
     response = await client.get("/api/v1/dashboard/overview", headers=auth_headers())
     assert response.status_code == 200

@@ -51,6 +51,50 @@ export default async function callSanto(req) {
 }
 ```
 
+Deno/Base44 backend functions can sign the same assertion with Web Crypto (no npm dependency):
+
+```ts
+const enc = new TextEncoder();
+const b64url = (value: ArrayBuffer | Uint8Array) =>
+  btoa(String.fromCharCode(...new Uint8Array(value)))
+    .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+async function signSantoAssertion(user: { id: string; email?: string }): Promise<string> {
+  const secret = Deno.env.get("SANTO_SERVICE_TOKEN");
+  if (!secret) throw new Error("SANTO_SERVICE_TOKEN is not configured");
+  const header = b64url(enc.encode(JSON.stringify({ alg: "HS256", typ: "JWT" })));
+  const payload = b64url(enc.encode(JSON.stringify({
+    sub: user.id,
+    role: "USER",
+    email: user.email,
+    aud: "santo-backend",
+    exp: Math.floor(Date.now() / 1000) + 300,
+  })));
+  const key = await crypto.subtle.importKey(
+    "raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"],
+  );
+  const signature = b64url(
+    await crypto.subtle.sign("HMAC", key, enc.encode(`${header}.${payload}`)),
+  );
+  return `${header}.${payload}.${signature}`;
+}
+
+// user must come from base44.auth.me() or equivalent server-side verification.
+const response = await fetch(
+  `${Deno.env.get("SANTO_BACKEND_URL")}/api/v1/dashboard/overview`,
+  {
+    headers: {
+      "X-Santo-Service-Token": Deno.env.get("SANTO_SERVICE_TOKEN")!,
+      "X-Santo-User-Assertion": await signSantoAssertion(user),
+    },
+  },
+);
+if (!response.ok) throw new Error(`Santo API ${response.status}`);
+return await response.json();
+```
+
+A service token on its own is not enough for user-scoped endpoints: it authenticates the calling service but does not establish which Base44 user is making the request.
+
 ## Response format
 
 All successful responses: `{"status":"success","data":...,"meta":...}`. Errors: `{"status":"error","error":{"code":"...","message":"...","details":{}}}`. Pagination data: `{"items":[],"total":0,"page":1,"page_size":50}`.

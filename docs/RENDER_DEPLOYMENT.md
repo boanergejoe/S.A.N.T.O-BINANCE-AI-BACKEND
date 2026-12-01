@@ -56,7 +56,7 @@ Keep safety values on the web and worker: `TRADING_MODE=PAPER`, `BINANCE_ENVIRON
 ## 4. Verify deployment
 
 1. Wait for web service `Live`.
-2. Open `https://santo-backend-web.onrender.com/health` and confirm `{"status":"success","data":{"status":"ok",...}}`.
+2. Open `<Render web service URL>/health` and confirm `{"status":"success","data":{"status":"ok",...}}`.
 3. Check `/docs` for OpenAPI UI.
 4. Test unauthorized request: `GET /api/v1/portfolio` without headers must return 401.
 5. Test authorized request with the Base44 assertion described in `BASE44_INTEGRATION.md`.

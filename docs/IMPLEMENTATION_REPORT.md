@@ -37,7 +37,7 @@ Frontend: unchanged Base44 app (this deliverable is backend-only).
 & 'E:\Binance\.venv\Scripts\python.exe' -m pytest -q --tb=short
 ```
 
-Result: **51 passed in 5.35s** after the second audit-and-fix pass. Environment: Windows, Python 3.14 local venv, SQLite (`sqlite+aiosqlite`), Binance responses mocked with `httpx.MockTransport`. Details in `docs/TEST_REPORT.md`.
+Result: **52 passed in 4.95s** after the root-route and environment fixes. Environment: Windows, Python 3.14 local venv, SQLite (`sqlite+aiosqlite`), Binance responses mocked with `httpx.MockTransport`. Details in `docs/TEST_REPORT.md`.
 
 The smoke test covers: public health, Swagger docs, authenticated dashboard, signal analysis, a paper fill, and API visibility of the resulting order/position/portfolio. No exchange credentials were used and no real order was sent.
 
@@ -117,4 +117,11 @@ A second review pass found and corrected these issues before the final commit:
 - Cancel endpoint now refuses `UNKNOWN` orders until they are reconciled with the exchange.
 - Rate-limiter buckets are pruned to bound memory, and equity lookups close their owned HTTP client.
 
-All fixes are covered by the 51-test suite and a fresh runtime scan (`docs/RUNTIME_SCAN.md`).
+All fixes are covered by the 52-test suite and a fresh runtime scan (`docs/RUNTIME_SCAN.md`).
+
+## 10. Deployment feedback fixes
+
+- Added a public `GET /` response with only `/docs` and `/health` links, so the service root no longer returns a FastAPI 404.
+- Hardened `.gitignore` with `.env.*` and `!.env.example` so local variants such as `.env.local` cannot be committed accidentally.
+- Removed concrete Render hostnames from tracked files; deployment docs use `<Render web service URL>` placeholders.
+- Confirmed service-token verification already uses `hmac.compare_digest` in `app/core/security.py` and reads `SANTO_SERVICE_TOKEN` from configuration, not source code. User-scoped endpoints still require the signed `X-Santo-User-Assertion`; a service token alone cannot identify an individual Base44 user.

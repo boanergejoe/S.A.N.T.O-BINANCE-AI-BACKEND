@@ -12,7 +12,7 @@ Tests use a temporary SQLite database and `httpx.MockTransport` for Binance resp
 
 | Area | Test file |
 |---|---|
-| Health, authentication, RBAC (USER/OPERATOR/ADMIN), user isolation | `tests/test_authentication.py`, `tests/test_api.py` |
+| Root landing, health, authentication, RBAC (USER/OPERATOR/ADMIN), user isolation | `tests/test_authentication.py`, `tests/test_api.py` |
 | Binance connectivity, market data, error codes, stale data | `tests/test_market_data.py` |
 | Indicators, strategies, AI-not-configured behaviour, signal schema | `tests/test_ai_engine.py` |
 | Risk rejection, daily/weekly loss, exposure, notional, hard ceiling, emergency rejection | `tests/test_risk_manager.py` |
@@ -29,7 +29,7 @@ Tests use a temporary SQLite database and `httpx.MockTransport` for Binance resp
   ```powershell
   & 'E:\Binance\.venv\Scripts\python.exe' -m pytest -q --tb=short
   ```
-- Result: **51 passed in 5.35s** (re-analysis run after audit fixes)
+- Result: **52 passed in 4.95s** (after root-route and environment fixes)
 - Environment: Windows, Python 3.14 (`E:\Binance\.venv`), SQLite (`sqlite+aiosqlite`), Binance responses mocked with `httpx.MockTransport`.
 - Safety gates during tests: `TRADING_MODE=PAPER`, `LIVE_TRADING_ENABLED=false`, `FUTURES_ENABLED=false`, `AUTOMATIC_TRADING_ENABLED=false`, `RUN_BACKGROUND_WORKERS=false`.
 - Live trades executed: **0**.
