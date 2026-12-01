@@ -59,7 +59,10 @@ CurrentUser = Annotated[User, Depends(get_current_user)]
 
 def require_roles(auth: AuthContext, *roles: str) -> None:
     from app.core.permissions import ROLE_LEVEL
-    if ROLE_LEVEL.get(auth.role, -1) < max((ROLE_LEVEL[r] for r in roles), default=0):
+    # Caller only needs to meet the lowest accepted role level. Using max()
+    # here incorrectly denied OPERATOR on endpoints allowing OPERATOR or ADMIN.
+    required = min((ROLE_LEVEL[r] for r in roles), default=0)
+    if ROLE_LEVEL.get(auth.role, -1) < required:
         raise AuthorizationError("Insufficient role for this operation")
 
 

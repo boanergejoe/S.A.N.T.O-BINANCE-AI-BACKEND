@@ -37,7 +37,7 @@ Frontend: unchanged Base44 app (this deliverable is backend-only).
 & 'E:\Binance\.venv\Scripts\python.exe' -m pytest -q --tb=short
 ```
 
-Result: **46 passed in 2.62s** on a clean re-run. Environment: Windows, Python 3.14 local venv, SQLite (`sqlite+aiosqlite`), Binance responses mocked with `httpx.MockTransport`. Details in `docs/TEST_REPORT.md`.
+Result: **51 passed in 5.35s** after the second audit-and-fix pass. Environment: Windows, Python 3.14 local venv, SQLite (`sqlite+aiosqlite`), Binance responses mocked with `httpx.MockTransport`. Details in `docs/TEST_REPORT.md`.
 
 The smoke test covers: public health, Swagger docs, authenticated dashboard, signal analysis, a paper fill, and API visibility of the resulting order/position/portfolio. No exchange credentials were used and no real order was sent.
 
@@ -104,3 +104,17 @@ Use `OPERATOR` or `ADMIN` role only from trusted backend code for risk/settings 
 - Futures protective reduce-only orders are implemented but disabled by the safety gates.
 - The initial migration was generated against SQLite; verify it against Render PostgreSQL during the first blueprint deploy before enabling any non-paper activity.
 - No performance, balance, price or trade data is fabricated; `/health` reports real database connectivity and the configured trading mode.
+
+## 9. Second audit fixes
+
+A second review pass found and corrected these issues before the final commit:
+
+- RBAC used `max()` over accepted role levels, incorrectly denying `OPERATOR` on endpoints allowing `OPERATOR` or `ADMIN`. Now uses the lowest accepted level; added OPERATOR/USER tests.
+- Expired worker-lease recovery deleted the old row without inserting a replacement, so the claim was not durable. The expired row is now updated in place; added ownership/expiry assertions.
+- Non-paper `LIMIT` orders opened a local position before a confirmed fill. Positions and protective orders are now created only on confirmed fills; resting orders remain `SUBMITTED` with `position_id=null`.
+- Rejected and `UNKNOWN` order outcomes were rolled back when the API returned an error. These terminal states are now committed before raising, with idempotency records preserved.
+- A caller-requested quantity smaller than the risk-approved budget was ignored. The requested size is now used after precision/notional revalidation.
+- Cancel endpoint now refuses `UNKNOWN` orders until they are reconciled with the exchange.
+- Rate-limiter buckets are pruned to bound memory, and equity lookups close their owned HTTP client.
+
+All fixes are covered by the 51-test suite and a fresh runtime scan (`docs/RUNTIME_SCAN.md`).

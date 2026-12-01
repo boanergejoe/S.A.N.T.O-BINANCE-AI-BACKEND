@@ -64,11 +64,21 @@ app.add_middleware(
 _rate_bucket: dict[str, deque[float]] = defaultdict(deque)
 
 
+def _prune_rate_buckets(now: float) -> None:
+    """Bound memory when many unique client/path keys are seen."""
+    if len(_rate_bucket) <= 1000:
+        return
+    for key in [k for k, bucket in _rate_bucket.items()
+                if not bucket or now - bucket[-1] > 60]:
+        del _rate_bucket[key]
+
+
 @app.middleware("http")
 async def rate_limit(request: Request, call_next):
     if request.url.path in ("/health", "/docs", "/redoc", "/openapi.json"):
         return await call_next(request)
     now = time.monotonic()
+    _prune_rate_buckets(now)
     key = f"{request.client.host if request.client else 'unknown'}:{request.url.path}"
     bucket = _rate_bucket[key]
     while bucket and now - bucket[0] > 60:

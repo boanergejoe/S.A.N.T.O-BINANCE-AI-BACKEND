@@ -32,7 +32,10 @@ async def acquire_lease(key: str, owner: str, ttl_seconds: int = 120) -> bool:
         if row and _as_utc(row.expires_at) > now:
             return False
         if row:
-            await db.delete(row)
+            # Reuse the expired row instead of delete+insert. A delete would
+            # commit with no replacement and let another worker claim the key.
+            row.owner_id = owner
+            row.expires_at = now + timedelta(seconds=ttl_seconds)
         else:
             db.add(WorkerLease(lease_key=key, owner_id=owner,
                                expires_at=now + timedelta(seconds=ttl_seconds)))

@@ -194,12 +194,28 @@ class OrderManager:
                                                "reason": decision.reason}))
             db.add(AuditLog(user_id=user.id, action="ORDER_REJECTED", resource_type="order",
                             resource_id=str(order.id), status="REJECTED", details={"reason": decision.reason}))
-            await db.flush()
+            # Terminal outcomes must survive the API error response. Without an
+            # explicit commit the session closes and rolls back this audit trail.
+            await db.commit()
             raise RiskRejectedError(decision.reason,
                                     details={"order_id": order.id, "checks": decision.checks,
                                              "limits": {k: str(v) for k, v in decision.limits.items()}})
 
         quantity = decision.quantity
+        if request.quantity is not None:
+            if request.quantity <= 0:
+                raise ValidationError("Requested quantity must be positive")
+            requested = rules.floor_quantity(request.quantity)
+            valid, reason = rules.validate(reference, requested)
+            if not valid:
+                await self.risk.reject_and_persist(
+                    db, user,
+                    RiskDecision(False, reason or "Requested quantity is invalid",
+                                 checks={"requested_quantity": False}, limits=decision.limits),
+                    equity, proposal,
+                )
+                raise RiskRejectedError(reason or "Requested quantity is invalid")
+            quantity = requested
         order = TradingOrder(
             user_id=user.id, signal_id=request.signal_id, idempotency_key=key,
             symbol=request.symbol, market_type=request.market_type, side=request.side,
@@ -233,19 +249,27 @@ class OrderManager:
                     params["reduceOnly"] = "false"
                 cid = client_order_id("ORDER", key, request.symbol, request.side)
                 order.client_order_id = cid
+                def _is_confirmed_fill(payload: dict) -> bool:
+                    status = str(payload.get("status", "")).upper()
+                    executed = to_decimal(payload.get("executedQty") or payload.get("cumQty") or 0)
+                    original = to_decimal(payload.get("origQty") or quantity)
+                    return status == "FILLED" or (original > 0 and executed >= original)
+
                 try:
                     result = await adapter.place_order(request.symbol, request.side,
                                                        request.order_type, params)
                     order.exchange_order_id = str(result.get("orderId", "")) or None
-                    order.status = "SUBMITTED"
+                    # A LIMIT order can be accepted (NEW) without executing. Only
+                    # create a local position after a confirmed fill.
+                    order.status = "FILLED" if _is_confirmed_fill(result) else "SUBMITTED"
                     fill_price = to_decimal(result.get("avgPrice") or result.get("price") or reference)
                 except Exception as exc:
                     # Never blindly retry an order with unknown execution status. Reconcile first.
                     try:
                         found = await adapter.query_order(request.symbol, client_order_id=cid)
                         order.exchange_order_id = str(found.get("orderId", ""))
-                        order.status = "SUBMITTED" if found.get("status") in ("NEW", "PARTIALLY_FILLED") else "FILLED"
-                        fill_price = to_decimal(found.get("price") or reference)
+                        order.status = "FILLED" if _is_confirmed_fill(found) else "SUBMITTED"
+                        fill_price = to_decimal(found.get("avgPrice") or found.get("price") or reference)
                     except Exception:
                         order.status = "UNKNOWN"
                         fill_price = reference
@@ -255,19 +279,34 @@ class OrderManager:
                                          checks={"reconciliation": False}, limits=decision.limits),
                             equity, proposal,
                         )
+                        db.add(IdempotencyRecord(user_id=user.id, key=key, scope="order",
+                                                 response={"order_id": order.id, "status": "UNKNOWN",
+                                                           "client_order_id": cid,
+                                                           "reason": "Manual reconciliation required"}))
+                        # Persist UNKNOWN state before the error response; a
+                        # rollback here would make duplicate submission likely.
+                        await db.commit()
                         raise ExchangeError("Order submission status unknown; reconciled as UNKNOWN",
                                             details={"client_order_id": cid, "cause": type(exc).__name__})
         except (DataUnavailableError, NotConfiguredError, ExchangeError):
             await db.flush()
             raise
 
-        position = await position_manager.open(db, user.id, order, fill_price,
-                                               request.stop_loss, request.take_profit)
-        protective = await protective_orders.place(
-            db, user, position, request.stop_loss, request.take_profit, mode, self.futures_adapter
-        )
-        order.status = "FILLED" if mode == "PAPER" else order.status
-        status.last_trade = datetime.now(timezone.utc)
+        position = None
+        protective = "PENDING_RECONCILIATION"
+        if order.status == "FILLED":
+            position = await position_manager.open(db, user.id, order, fill_price,
+                                                   request.stop_loss, request.take_profit)
+            protective = await protective_orders.place(
+                db, user, position, request.stop_loss, request.take_profit, mode, self.futures_adapter
+            )
+        else:
+            # Accepted but not filled (e.g. resting LIMIT): no local position.
+            # Monitoring/reconciliation must update it once a fill is confirmed.
+            logger.info("Order %s is %s; position creation deferred until confirmed fill",
+                        order.id, order.status)
+        if position is not None:
+            status.last_trade = datetime.now(timezone.utc)
         status.last_heartbeat = datetime.now(timezone.utc)
         db.add(AuditLog(user_id=user.id, action="ORDER_SUBMITTED", resource_type="order",
                         resource_id=str(order.id), details={
@@ -276,7 +315,8 @@ class OrderManager:
                             "protective_status": protective, "source": request.source,
                         }))
         response = {
-            "order_id": order.id, "position_id": position.id, "status": order.status,
+            "order_id": order.id, "position_id": position.id if position else None,
+            "status": order.status,
             "execution_mode": mode, "simulated": order.simulated,
             "symbol": request.symbol, "side": request.side, "quantity": str(quantity),
             "fill_price": str(fill_price), "fees": str(order.fees),
@@ -294,13 +334,12 @@ class OrderManager:
         return to_decimal(account.cash_balance) + unrealized
 
     async def _equity(self, db: AsyncSession, user: User, mode: str) -> Decimal:
-        adapter = BinanceSpotAdapter() if user else None
-        if mode == "TESTNET" and adapter:
-            return await adapter.equity()
-        if mode == "LIVE":
-            if not self.config.live_trading_allowed:
+        if mode in ("TESTNET", "LIVE"):
+            if mode == "LIVE" and not self.config.live_trading_allowed:
                 raise NotConfiguredError("Live trading not authorized")
-            return await BinanceSpotAdapter().equity()
+            # Close the owned HTTP client even if the account call fails.
+            async with BinanceClient(environment=self.config.binance_environment) as client:
+                return await BinanceSpotAdapter(client).equity()
         return await self._paper_equity(db, user)
 
 

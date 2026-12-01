@@ -49,11 +49,13 @@ Authenticated endpoints verified:
 
 - Missing required files: **0**
 - SQLAlchemy tables: **16**
-- Test functions: **46**
+- Test functions: **51**
 - Python files: **71**
 - `TODO` / `FIXME` / `NotImplementedError` stubs in application code: **0** (the only `NotImplementedError` reference is a handled signal-registration case in `app/workers/run.py`)
 - All 6 `pass` statements reviewed; all are intentional (declarative base, exception suppression, or no-op state transition)
 
 ## Conclusion
 
-The application starts, serves its API documentation, uses the expected paper-only safety posture, exposes the full expected route surface, and enforces authentication/RBAC. Combined with `docs/TEST_REPORT.md` (46 passing tests, including a paper fill and worker recovery), no missing implementation stubs were found in the delivered backend.
+The application starts, serves its API documentation, uses the expected paper-only safety posture, exposes the full expected route surface, and enforces authentication/RBAC. Combined with `docs/TEST_REPORT.md` (51 passing tests, including a paper fill and worker recovery), no missing implementation stubs were found in the delivered backend.
+
+A second runtime scan was performed after the audit fixes: all HTTP checks remained green, and a production-config simulation with `ALLOWED_ORIGINS=https://santo-trade-pulse.base44.app` plus JWT/token/encryption settings validated successfully while keeping live and futures disabled.

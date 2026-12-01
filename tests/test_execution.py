@@ -4,15 +4,18 @@ from __future__ import annotations
 from decimal import Decimal
 
 import httpx
+import pytest
 from sqlalchemy import select, func
 
-from app.database.models import PaperAccount, TradingOrder, TradingPosition
+from app.core.exceptions import RiskRejectedError
+from app.database.models import IdempotencyRecord, PaperAccount, TradingOrder, TradingPosition
 from app.dependencies import ensure_paper_account
 from app.execution.emergency_stop import activate
 from app.execution.order_manager import ExecutionRequest, OrderManager
 from app.execution.position_manager import position_manager
 from app.execution.protective_orders import protective_orders
 from app.exchange.binance_client import BinanceClient
+from tests.helpers import rules
 
 EXCHANGE_INFO = {
     "symbols": [{
@@ -106,3 +109,73 @@ async def test_protective_failure_triggers_emergency(user, db):
     bot = await ensure_bot_status(user.id, db)
     assert bot.emergency_stop is True
     await activate(db, user, "already active")  # idempotently records another event
+
+
+async def test_requested_quantity_smaller_than_budget_is_honoured(user, db):
+    await ensure_paper_account(user.id, db)
+    await db.commit()
+    manager = OrderManager(client=fake_client())
+    result = await manager.execute(db, user, ExecutionRequest(
+        symbol="BTCUSDT", side="BUY", stop_loss=Decimal("99"), take_profit=Decimal("102"),
+        quantity=Decimal("0.1"), idempotency_key="smaller-requested-qty", source="TEST",
+    ))
+    await db.commit()
+    assert result["status"] == "FILLED"
+    assert Decimal(result["quantity"]) == Decimal("0.1")
+    order = (await db.execute(select(TradingOrder).where(
+        TradingOrder.user_id == user.id))).scalar_one()
+    assert order.quantity == Decimal("0.1")
+
+
+async def test_rejected_order_persists_audit_and_idempotency(user, db):
+    await ensure_paper_account(user.id, db)
+    await db.commit()
+    manager = OrderManager(client=fake_client())
+    with pytest.raises(RiskRejectedError):
+        await manager.execute(db, user, ExecutionRequest(
+            symbol="BTCUSDT", side="BUY", stop_loss=Decimal("99"),
+            quantity=Decimal("100"), idempotency_key="oversized-request", source="TEST",
+        ))
+    rejected = (await db.execute(select(TradingOrder).where(
+        TradingOrder.user_id == user.id, TradingOrder.status == "REJECTED"))).scalar_one()
+    assert rejected.reject_reason
+    record = (await db.execute(select(IdempotencyRecord).where(
+        IdempotencyRecord.user_id == user.id,
+        IdempotencyRecord.key == "oversized-request"))).scalar_one()
+    assert record.response["status"] == "REJECTED"
+
+
+async def test_submitted_limit_does_not_open_position(user, db, monkeypatch):
+    await ensure_paper_account(user.id, db)
+    await db.commit()
+    manager = OrderManager(client=fake_client())
+
+    async def fake_equity(*args, **kwargs):
+        return Decimal("50")
+
+    monkeypatch.setattr(manager, "_equity", fake_equity)
+
+    class NewOrderAdapter:
+        async def place_order(self, *args, **kwargs):
+            return {"orderId": "12345", "status": "NEW",
+                    "origQty": "0.10000000", "executedQty": "0"}
+
+        async def query_order(self, *args, **kwargs):
+            return {}
+
+    manager.spot_adapter = NewOrderAdapter()
+    result = await manager.execute(db, user, ExecutionRequest(
+        symbol="BTCUSDT", side="BUY", order_type="LIMIT", price=Decimal("100"),
+        stop_loss=Decimal("99"), take_profit=Decimal("102"),
+        idempotency_key="resting-limit", source="TEST", execution_mode="TESTNET",
+        rules=rules(), market_price=Decimal("100"),
+    ))
+    await db.commit()
+    assert result["status"] == "SUBMITTED"
+    assert result["position_id"] is None
+    positions = (await db.execute(select(func.count()).select_from(TradingPosition).where(
+        TradingPosition.user_id == user.id))).scalar()
+    assert positions == 0
+    order = (await db.execute(select(TradingOrder).where(
+        TradingOrder.user_id == user.id))).scalar_one()
+    assert order.status == "SUBMITTED"

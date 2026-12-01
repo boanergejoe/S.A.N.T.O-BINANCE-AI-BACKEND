@@ -78,3 +78,17 @@ async def test_cors_rejects_unconfigured_origin(client):
         "Access-Control-Request-Method": "GET",
     })
     assert response.headers.get("access-control-allow-origin") is None
+
+
+async def test_unknown_order_cancellation_requires_reconciliation(client, db, user):
+    from app.database.models import TradingOrder
+    order = TradingOrder(
+        user_id=user.id, idempotency_key="unknown-cancel-test", symbol="BTCUSDT",
+        side="BUY", quantity=Decimal("0.1"), price=Decimal("100"), status="UNKNOWN",
+        execution_mode="TESTNET", simulated=False, exchange_order_id="exchange-123",
+    )
+    db.add(order)
+    await db.commit()
+    response = await client.post(f"/api/v1/orders/{order.id}/cancel", headers=auth_headers())
+    assert response.status_code == 409
+    assert "reconcil" in response.json()["error"]["message"].lower()

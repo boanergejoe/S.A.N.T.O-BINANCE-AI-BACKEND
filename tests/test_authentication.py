@@ -55,3 +55,20 @@ async def test_role_gate_on_risk_settings(client):
     assert denied.status_code == 403
     allowed = await client.put("/api/v1/risk/settings", json=payload, headers=auth_headers())
     assert allowed.status_code == 200
+
+
+async def test_operator_role_satisfies_operator_or_admin_gates(client):
+    payload = {
+        "risk_per_trade_percent": "0.25", "daily_loss_limit_percent": "1",
+        "weekly_loss_limit_percent": "3", "max_exposure_percent": "20",
+        "max_open_positions": 3, "max_futures_leverage": 1,
+        "martingale_enabled": False, "averaging_down_enabled": False,
+    }
+    operator_headers = auth_headers(role="OPERATOR")
+    settings_response = await client.put("/api/v1/risk/settings", json=payload,
+                                         headers=operator_headers)
+    assert settings_response.status_code == 200
+    user_denied = await client.post("/api/v1/bot/stop", headers=auth_headers(role="USER"))
+    assert user_denied.status_code == 403
+    operator_allowed = await client.post("/api/v1/bot/stop", headers=operator_headers)
+    assert operator_allowed.status_code == 200

@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select
 
 from app.database.models import BotStatus, WorkerLease
-from app.workers.trading_worker import acquire_lease, renew_lease
+from app.workers.trading_worker import _as_utc, acquire_lease, renew_lease
 
 
 async def test_only_one_worker_holds_lease(user, db):
@@ -22,6 +22,10 @@ async def test_expired_lease_recovered_after_restart(user, db):
     row.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
     await db.commit()
     assert await acquire_lease("trading:2", "worker-new") is True
+    recovered = (await db.execute(select(WorkerLease).where(WorkerLease.lease_key == "trading:2"))).scalar_one()
+    await db.refresh(recovered)
+    assert recovered.owner_id == "worker-new"
+    assert _as_utc(recovered.expires_at) > datetime.now(timezone.utc)
 
 
 async def test_bot_status_survives_restart(user, db):

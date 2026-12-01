@@ -71,8 +71,12 @@ async def cancel_order(order_id: int, user: CurrentUser, db: DbDep) -> dict:
     ))).scalar_one_or_none()
     if not order:
         raise NotFoundError("Order not found")
-    if order.status in ("FILLED", "CANCELLED", "REJECTED"):
+    if order.status in ("FILLED", "CANCELLED", "REJECTED", "UNKNOWN"):
         from app.core.exceptions import ConflictError
+        if order.status == "UNKNOWN":
+            raise ConflictError(
+                "Order status is UNKNOWN; reconcile with the exchange before cancelling"
+            )
         raise ConflictError(f"Order cannot be cancelled from status {order.status}")
     if not order.simulated and order.exchange_order_id:
         from app.exchange.binance_client import BinanceClient
