@@ -1,0 +1,22 @@
+# S.A.N.T.O Binance AI Trader — pinned backend dependencies (Python 3.12+)
+fastapi==0.165.0
+uvicorn[standard]==0.55.0
+pydantic==2.14.4
+pydantic-settings==2.16.3
+SQLAlchemy==2.1.9
+greenlet==3.5.6
+alembic==1.20.1
+asyncpg==0.32.0
+aiosqlite==0.22.1
+httpx==0.28.1
+websockets==17.4
+cryptography==50.0.2
+PyJWT==2.15.1
+pandas==3.1.2
+numpy==2.5.5
+scikit-learn==1.9.1
+python-dotenv==1.2.2
+email-validator==2.2.0
+pytest==8.4.2
+pytest-asyncio==1.5.0
+psycopg[binary]==3.2.3
