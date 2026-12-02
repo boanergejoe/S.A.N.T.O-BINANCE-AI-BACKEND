@@ -18,11 +18,16 @@ from app.core.logging import logger
 from app.database.models import (
     AuditLog, IdempotencyRecord, PaperAccount, TradingOrder, User,
 )
-from app.dependencies import check_not_emergency, ensure_bot_status, ensure_paper_account
+from app.dependencies import (
+    check_not_emergency, ensure_bot_settings, ensure_bot_status, ensure_paper_account,
+)
 from app.exchange.binance_client import BinanceClient, client_order_id
 from app.exchange.binance_futures import BinanceFuturesAdapter
 from app.exchange.binance_spot import BinanceSpotAdapter
-from app.exchange.exchange_validator import SymbolRules, parse_symbol_rules
+from app.exchange.user_credentials import user_binance_client
+from app.exchange.exchange_validator import (
+    SymbolRules, ensure_trading_permissions, parse_symbol_rules,
+)
 from app.execution.paper_engine import paper_engine
 from app.execution.position_manager import position_manager
 from app.execution.protective_orders import protective_orders
@@ -73,21 +78,30 @@ class OrderManager:
         self.spot_adapter = spot_adapter
         self.futures_adapter = futures_adapter
 
-    def _mode(self, request: ExecutionRequest) -> str:
-        if request.execution_mode:
-            return request.execution_mode.upper()
-        if request.market_type.upper() == "FUTURES":
-            return "LIVE" if self.config.futures_trading_allowed else self.config.trading_mode
-        return self.config.trading_mode
+    def _mode(self, request: ExecutionRequest, configured_mode: str) -> str:
+        mode = (request.execution_mode or configured_mode).upper()
+        if mode not in ("PAPER", "TESTNET", "LIVE"):
+            raise NotConfiguredError("Unsupported trading mode")
+        if mode == "LIVE" and not self.config.live_trading_allowed:
+            raise NotConfiguredError("Live trading not authorized")
+        if (
+            request.market_type.upper() == "FUTURES"
+            and mode != "PAPER"
+            and not self.config.futures_trading_allowed
+        ):
+            raise NotConfiguredError("Futures trading is disabled")
+        return mode
 
-    async def _price(self, request: ExecutionRequest, mode: str) -> Decimal:
+    async def _price(
+        self, request: ExecutionRequest, mode: str, client: BinanceClient | None = None
+    ) -> Decimal:
         if request.market_price is not None:
             return to_decimal(request.market_price)
         market = request.market_type.upper()
-        client = self.client or BinanceClient(environment=self.config.binance_environment)
-        owns = self.client is None
+        active_client = client or self.client or BinanceClient(environment=self.config.binance_environment)
+        owns = client is None and self.client is None
         try:
-            payload = await client.ticker_price(request.symbol, market)
+            payload = await active_client.ticker_price(request.symbol, market)
             return to_decimal(payload["price"])
         except Exception as exc:
             raise DataUnavailableError(
@@ -96,15 +110,17 @@ class OrderManager:
             ) from exc
         finally:
             if owns:
-                await client.aclose()
+                await active_client.aclose()
 
-    async def _rules(self, request: ExecutionRequest, mode: str) -> SymbolRules:
+    async def _rules(
+        self, request: ExecutionRequest, mode: str, client: BinanceClient | None = None
+    ) -> SymbolRules:
         if request.rules is not None:
             return request.rules
-        client = self.client or BinanceClient(environment=self.config.binance_environment)
-        owns = self.client is None
+        active_client = client or self.client or BinanceClient(environment=self.config.binance_environment)
+        owns = client is None and self.client is None
         try:
-            info = await client.exchange_info(request.market_type.upper(), request.symbol)
+            info = await active_client.exchange_info(request.market_type.upper(), request.symbol)
             return parse_symbol_rules(info, request.symbol)
         except Exception as exc:
             if mode == "PAPER":
@@ -113,14 +129,14 @@ class OrderManager:
             raise ExchangeError(f"Exchange symbol rules unavailable: {type(exc).__name__}") from exc
         finally:
             if owns:
-                await client.aclose()
+                await active_client.aclose()
 
-    def _adapter(self, request: ExecutionRequest):
+    def _adapter(self, request: ExecutionRequest, client: BinanceClient | None = None):
         if request.market_type.upper() == "FUTURES":
             if not self.config.futures_trading_allowed:
                 raise NotConfiguredError("Futures trading is disabled")
-            return self.futures_adapter or BinanceFuturesAdapter()
-        return self.spot_adapter or BinanceSpotAdapter()
+            return self.futures_adapter or BinanceFuturesAdapter(client)
+        return self.spot_adapter or BinanceSpotAdapter(client)
 
     async def _replay(self, db: AsyncSession, user_id: int, key: str) -> dict | None:
         record = (await db.execute(select(IdempotencyRecord).where(
@@ -149,17 +165,29 @@ class OrderManager:
         replay = await self._replay(db, user.id, key)
         if replay is not None:
             return replay
+        bot_settings = await ensure_bot_settings(user.id, db)
+        mode = self._mode(request, bot_settings.trading_mode)
+        client = self.client
+        owns_client = False
+        if mode in ("TESTNET", "LIVE") and client is None:
+            client = await user_binance_client(db, user.id, mode)
+            owns_client = True
+        try:
+            return await self._execute(db, user, request, mode, client)
+        finally:
+            if owns_client and client is not None:
+                await client.aclose()
+
+    async def _execute(
+        self, db: AsyncSession, user: User, request: ExecutionRequest,
+        mode: str, client: BinanceClient | None,
+    ) -> dict:
+        key = derive_idempotency(user.id, request)
         await check_not_emergency(user, db)
         status = await ensure_bot_status(user.id, db)
-        mode = self._mode(request)
-        price = await self._price(request, mode)
-        rules = await self._rules(request, mode)
+        price = await self._price(request, mode, client)
+        rules = await self._rules(request, mode, client)
         reference = request.price if request.order_type == "LIMIT" and request.price else price
-
-        available_balance = None
-        if mode == "PAPER" and request.side == "BUY" and reference > 0:
-            account = await ensure_paper_account(user.id, db)
-            available_balance = to_decimal(account.cash_balance) / reference
 
         proposal = TradeProposal(
             symbol=request.symbol, market_type=request.market_type, side=request.side,
@@ -167,8 +195,16 @@ class OrderManager:
             quantity=request.quantity, rules=rules, strategy_name=request.strategy_name,
             execution_mode=mode,
         )
-        equity = await (self._paper_equity(db, user) if mode == "PAPER"
-                        else self._equity(db, user, mode))
+        if mode == "PAPER":
+            equity = await self._paper_equity(db, user)
+            available_balance = None
+            if request.side == "BUY" and reference > 0:
+                account = await ensure_paper_account(user.id, db)
+                available_balance = to_decimal(account.cash_balance) / reference
+        else:
+            equity, available_balance = await self._equity(
+                user, mode, request.market_type, client, rules, request.side, reference
+            )
         decision: RiskDecision = await self.risk.validate(
             db=db, user=user, proposal=proposal, equity=equity, rules=rules,
             available_asset_balance=available_balance,
@@ -240,7 +276,7 @@ class OrderManager:
                 if request.side == "BUY":
                     account.cash_balance = to_decimal(account.cash_balance) - fill.notional - fill.fees
             else:
-                adapter = self._adapter(request)
+                adapter = self._adapter(request, client)
                 params: dict = {"quantity": str(quantity), "idempotencyKey": key}
                 if request.order_type == "LIMIT":
                     params["price"] = str(request.price)
@@ -297,8 +333,11 @@ class OrderManager:
         if order.status == "FILLED":
             position = await position_manager.open(db, user.id, order, fill_price,
                                                    request.stop_loss, request.take_profit)
+            futures_adapter = self.futures_adapter
+            if request.market_type == "FUTURES" and mode != "PAPER":
+                futures_adapter = futures_adapter or BinanceFuturesAdapter(client)
             protective = await protective_orders.place(
-                db, user, position, request.stop_loss, request.take_profit, mode, self.futures_adapter
+                db, user, position, request.stop_loss, request.take_profit, mode, futures_adapter
             )
         else:
             # Accepted but not filled (e.g. resting LIMIT): no local position.
@@ -333,14 +372,41 @@ class OrderManager:
         unrealized = sum((p.unrealized_pnl for p in positions), Decimal("0"))
         return to_decimal(account.cash_balance) + unrealized
 
-    async def _equity(self, db: AsyncSession, user: User, mode: str) -> Decimal:
+    async def _equity(
+        self, user: User, mode: str, market_type: str, client: BinanceClient | None,
+        rules: SymbolRules, side: str, reference_price: Decimal,
+    ) -> tuple[Decimal, Decimal | None]:
         if mode in ("TESTNET", "LIVE"):
             if mode == "LIVE" and not self.config.live_trading_allowed:
                 raise NotConfiguredError("Live trading not authorized")
-            # Close the owned HTTP client even if the account call fails.
-            async with BinanceClient(environment=self.config.binance_environment) as client:
-                return await BinanceSpotAdapter(client).equity()
-        return await self._paper_equity(db, user)
+            if client is None:
+                raise NotConfiguredError("Verified Binance credentials are required")
+            if market_type.upper() == "FUTURES":
+                account = await client.futures_account()
+                ensure_trading_permissions(account, require_spot=False)
+                available_balance = Decimal(str(account.get("availableBalance", "0")))
+                available_quantity = (
+                    available_balance / reference_price
+                    if reference_price > 0 else Decimal("0")
+                )
+                return BinanceClient.equity_from_futures_account(account), available_quantity
+            account = await client.spot_account()
+            ensure_trading_permissions(account)
+            equity = BinanceClient.equity_from_spot_account(account)
+            asset = rules.quote_asset if side == "BUY" else rules.base_asset
+            free_balance = sum(
+                (to_decimal(balance.get("free", "0"))
+                 for balance in account.get("balances", [])
+                 if balance.get("asset") == asset),
+                Decimal("0"),
+            )
+            available_quantity = (
+                free_balance / reference_price
+                if side == "BUY" and reference_price > 0
+                else free_balance
+            )
+            return equity, available_quantity
+        raise NotConfiguredError("Unsupported exchange trading mode")
 
 
 async def position_manager_open_positions(db: AsyncSession, user_id: int):

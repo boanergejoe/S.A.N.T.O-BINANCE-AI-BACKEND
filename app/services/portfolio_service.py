@@ -6,11 +6,14 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
+from app.core.exceptions import NotConfiguredError
 from app.database.models import PaperAccount, TradingPosition
 from app.dependencies import ensure_bot_settings, ensure_paper_account
 from app.execution.paper_engine import paper_engine
 from app.exchange.binance_client import BinanceClient
-from app.exchange.binance_spot import BinanceSpotAdapter
+from app.exchange.exchange_validator import ensure_trading_permissions
+from app.exchange.user_credentials import user_binance_client
 from app.intelligence.technical_analysis import to_decimal
 
 
@@ -25,36 +28,52 @@ class PortfolioService:
             TradingPosition.user_id == user_id, TradingPosition.status == "OPEN"
         ))).scalars().all()
         account = await ensure_paper_account(user_id, db)
-        if mode == "PAPER":
-            equity = to_decimal(account.cash_balance)
-            cash = equity
-        else:
-            try:
-                equity = await BinanceSpotAdapter().equity()
-                cash = equity
-            except Exception:
+        client = self.client
+        owns_client = False
+        if mode != "PAPER":
+            if mode == "LIVE" and not settings.live_trading_allowed:
+                raise NotConfiguredError("Live trading not authorized")
+            if client is None:
+                client = await user_binance_client(db, user_id, mode)
+                owns_client = True
+        try:
+            if mode == "PAPER":
                 equity = to_decimal(account.cash_balance)
                 cash = equity
-        unrealized = Decimal("0")
-        assets: list[dict] = []
-        for p in positions:
-            price = to_decimal(p.current_price)
-            if self.client:
-                try:
-                    price = to_decimal((await self.client.ticker_price(p.symbol, p.market_type))["price"])
+            else:
+                exchange_account = await client.spot_account()
+                ensure_trading_permissions(exchange_account)
+                equity = BinanceClient.equity_from_spot_account(exchange_account)
+                cash = sum(
+                    (to_decimal(balance.get("free", "0"))
+                     for balance in exchange_account.get("balances", [])
+                     if balance.get("asset") == "USDT"),
+                    Decimal("0"),
+                )
+
+            unrealized = Decimal("0")
+            assets: list[dict] = []
+            for p in positions:
+                price = to_decimal(p.current_price)
+                if client:
+                    price = to_decimal((await client.ticker_price(p.symbol, p.market_type))["price"])
                     p.current_price = price
-                except Exception:
-                    pass
-            pnl = paper_engine.unrealized(p, price)
-            p.unrealized_pnl = pnl
-            unrealized += pnl
-            assets.append({
-                "symbol": p.symbol, "quantity": str(p.quantity), "price": str(price),
-                "unrealized_pnl": str(pnl), "simulated": p.simulated,
-            })
-        equity += unrealized
-        exposure = sum((to_decimal(p.quantity) * to_decimal(p.current_price) for p in positions), Decimal("0"))
-        exposure_pct = exposure / equity * 100 if equity > 0 else Decimal("0")
+                pnl = paper_engine.unrealized(p, price)
+                p.unrealized_pnl = pnl
+                unrealized += pnl
+                assets.append({
+                    "symbol": p.symbol, "quantity": str(p.quantity), "price": str(price),
+                    "unrealized_pnl": str(pnl), "simulated": p.simulated,
+                })
+            equity += unrealized
+            exposure = sum(
+                (to_decimal(p.quantity) * to_decimal(p.current_price) for p in positions),
+                Decimal("0"),
+            )
+            exposure_pct = exposure / equity * 100 if equity > 0 else Decimal("0")
+        finally:
+            if owns_client and client is not None:
+                await client.aclose()
 
         # Keep money fields at exchange-style precision so API strings are stable.
         q8 = lambda value: value.quantize(Decimal("0.00000000"))

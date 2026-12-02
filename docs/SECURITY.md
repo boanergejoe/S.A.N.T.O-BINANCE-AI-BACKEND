@@ -13,7 +13,7 @@
 - Use separate keys for Spot Testnet, Futures Demo and Production.
 - Trading permission only. **Withdrawals must be disabled** — the backend rejects keys reporting withdrawal permission and hard-fails if `WITHDRAWALS_ENABLED=true`.
 - IP-whitelist Render egress IPs where supported.
-- The backend checks `canTrade`/withdraw flags during `/exchange/verify`.
+- The backend checks `canTrade` and withdrawal flags, including Binance's `canWithdraw`, during `/exchange/verify`.
 - Only MARKET and LIMIT orders are enabled. Added order types require validation of protective behaviour first.
 
 ## Isolation and authorization

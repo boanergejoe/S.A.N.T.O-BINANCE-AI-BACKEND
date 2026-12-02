@@ -29,10 +29,6 @@ services:
         value: https://discrete-raccoon-2047.clerk.accounts.dev
       - key: EXCHANGE_CREDENTIALS_ENCRYPTION_KEY
         sync: false
-      - key: BINANCE_API_KEY
-        sync: false
-      - key: BINANCE_API_SECRET
-        sync: false
       - key: BINANCE_ENVIRONMENT
         value: TESTNET
       - key: AI_PROVIDER
@@ -83,10 +79,6 @@ services:
       - key: JWT_ISSUER
         value: https://discrete-raccoon-2047.clerk.accounts.dev
       - key: EXCHANGE_CREDENTIALS_ENCRYPTION_KEY
-        sync: false
-      - key: BINANCE_API_KEY
-        sync: false
-      - key: BINANCE_API_SECRET
         sync: false
       - key: BINANCE_ENVIRONMENT
         value: TESTNET

@@ -49,7 +49,7 @@ Set in Render dashboard only (never in `render.yaml`, GitHub, frontend JS or cha
 - `JWT_JWKS_URL` — verifies optional Clerk identity tokens. Leave `JWT_PUBLIC_KEY` empty because it takes precedence; set `JWT_ISSUER` to the Clerk Frontend API URL and leave `JWT_AUDIENCE` empty for default Clerk session tokens.
 - `EXCHANGE_CREDENTIALS_ENCRYPTION_KEY` — Fernet key for encrypting per-user Binance keys at rest.
 - `DATABASE_URL` — supplied automatically by Render's PostgreSQL database.
-- Optional: `BINANCE_API_KEY`, `BINANCE_API_SECRET`, `AI_API_KEY`, `REDIS_URL`.
+- Optional: `AI_API_KEY`, `REDIS_URL`. Binance keys are stored per user through `/api/v1/exchange/connect` and encrypted at rest.
 
 Production validation also requires `ALLOWED_ORIGINS` and rejects `DEV_JWT_SECRET`.
 

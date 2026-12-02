@@ -32,7 +32,6 @@ async def get_settings(user: CurrentUser, db: DbDep) -> dict:
 
 @router.put("")
 async def put_settings(payload: SettingsUpdate, auth: AuthDep, user: CurrentUser, db: DbDep) -> dict:
-    require_roles(auth, "OPERATOR", "ADMIN")
     bot = await ensure_bot_settings(user.id, db)
     if payload.trading_mode == "LIVE" and not settings.live_trading_allowed:
         raise ConflictError("Live trading is not explicitly authorized on the server")
@@ -41,6 +40,16 @@ async def put_settings(payload: SettingsUpdate, auth: AuthDep, user: CurrentUser
     if payload.automatic_trading_enabled is True and bot.trading_mode == "LIVE" \
             and not settings.live_trading_allowed:
         raise ConflictError("Automatic live trading is disabled")
+    restricted_change = (
+        payload.trading_mode == "LIVE"
+        or payload.futures_enabled is True
+        or (
+            payload.automatic_trading_enabled is True
+            and (payload.trading_mode == "LIVE" or bot.trading_mode == "LIVE")
+        )
+    )
+    if restricted_change:
+        require_roles(auth, "OPERATOR", "ADMIN")
 
     changes = payload.model_dump(exclude_unset=True)
     for key, value in changes.items():

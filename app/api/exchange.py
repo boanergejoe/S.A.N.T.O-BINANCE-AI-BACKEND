@@ -8,22 +8,29 @@ from sqlalchemy import select
 
 from app.api.router import ok
 from app.config import settings
-from app.core.exceptions import ConflictError, NotConfiguredError
+from app.core.exceptions import ConflictError, ExchangeError, NotConfiguredError
 from app.core.security import CredentialCipher, credential_fingerprint
-from app.database.models import ExchangeConnection
+from app.database.models import ExchangeConnection, TradingPosition
 from app.database.schemas import ExchangeConnect
-from app.dependencies import AuthDep, CurrentUser, DbDep, audit, require_roles
+from app.dependencies import CurrentUser, DbDep, audit
 from app.exchange.binance_client import BinanceClient
 from app.exchange.binance_spot import BinanceSpotAdapter
 
 router = APIRouter(prefix="/exchange", tags=["exchange"])
 
 
-async def _connection(db, user_id: int) -> ExchangeConnection | None:
-    return (await db.execute(select(ExchangeConnection).where(
+async def _connection(
+    db, user_id: int, environment: str | None = None
+) -> ExchangeConnection | None:
+    query = select(ExchangeConnection).where(
         ExchangeConnection.user_id == user_id,
         ExchangeConnection.exchange_name == "BINANCE",
-    ).order_by(ExchangeConnection.created_at.desc()))).scalar_one_or_none()
+    )
+    if environment:
+        query = query.where(ExchangeConnection.environment == environment)
+    return (await db.execute(
+        query.order_by(ExchangeConnection.created_at.desc())
+    )).scalars().first()
 
 
 def _status_payload(row: ExchangeConnection | None, verification: dict | None = None) -> dict:
@@ -46,12 +53,11 @@ async def status(user: CurrentUser, db: DbDep) -> dict:
 
 
 @router.post("/connect")
-async def connect(payload: ExchangeConnect, auth: AuthDep, user: CurrentUser, db: DbDep) -> dict:
-    require_roles(auth, "ADMIN")
+async def connect(payload: ExchangeConnect, user: CurrentUser, db: DbDep) -> dict:
     if payload.environment == "PRODUCTION" and not settings.live_trading_allowed:
         raise ConflictError("Production credentials cannot be stored while live trading is disabled")
     cipher = CredentialCipher(settings.exchange_credentials_encryption_key)
-    row = await _connection(db, user.id)
+    row = await _connection(db, user.id, payload.environment)
     if row is None:
         row = ExchangeConnection(user_id=user.id, exchange_name="BINANCE")
         db.add(row)
@@ -65,23 +71,24 @@ async def connect(payload: ExchangeConnect, auth: AuthDep, user: CurrentUser, db
     await audit(db, user.id, "EXCHANGE_CONNECTED", resource_type="exchange_connection",
                 details={"environment": payload.environment, "fingerprint": row.api_key_fingerprint})
     await db.commit()
-    verification = await verify(auth, user, db)
+    verification = await verify(user, db, payload.environment)
     return verification
 
 
 @router.post("/verify")
-async def verify(auth: AuthDep, user: CurrentUser, db: DbDep) -> dict:
-    require_roles(auth, "OPERATOR", "ADMIN")
-    row = await _connection(db, user.id)
+async def verify(
+    user: CurrentUser, db: DbDep,
+    environment: str | None = None,
+) -> dict:
+    row = await _connection(db, user.id, environment)
     if row is None:
-        if not settings.binance_api_key or not settings.binance_api_secret:
-            raise NotConfiguredError("No exchange credentials configured")
-        api_key, api_secret, environment = (settings.binance_api_key,
-                                            settings.binance_api_secret, settings.binance_environment)
-    else:
-        cipher = CredentialCipher(settings.exchange_credentials_encryption_key)
-        api_key, api_secret, environment = (cipher.decrypt(row.encrypted_api_key),
-                                            cipher.decrypt(row.encrypted_api_secret), row.environment)
+        raise NotConfiguredError("No exchange credentials configured for this user")
+    cipher = CredentialCipher(settings.exchange_credentials_encryption_key)
+    api_key, api_secret, environment = (
+        cipher.decrypt(row.encrypted_api_key),
+        cipher.decrypt(row.encrypted_api_secret),
+        row.environment,
+    )
     client = BinanceClient(environment=environment, api_key=api_key, api_secret=api_secret)
     adapter = BinanceSpotAdapter(client)
     try:
@@ -95,15 +102,30 @@ async def verify(auth: AuthDep, user: CurrentUser, db: DbDep) -> dict:
         await audit(db, user.id, "EXCHANGE_VERIFIED", resource_type="exchange_connection",
                     status=result["status"], details={"problems": result.get("problems")})
         await db.commit()
+    if result["status"] != "VERIFIED":
+        raise ExchangeError(
+            "Binance credentials failed verification",
+            details={"environment": environment, "problems": result.get("problems", [])},
+        )
     return ok(_status_payload(row, result) | {"verification": result})
 
 
 @router.delete("/disconnect")
-async def disconnect(auth: AuthDep, user: CurrentUser, db: DbDep) -> dict:
-    require_roles(auth, "ADMIN")
+async def disconnect(user: CurrentUser, db: DbDep) -> dict:
     row = await _connection(db, user.id)
     if row:
-        await db.delete(row)
+        open_position = (await db.execute(select(TradingPosition.id).where(
+            TradingPosition.user_id == user.id,
+            TradingPosition.status == "OPEN",
+            TradingPosition.simulated.is_(False),
+        ))).first()
+        if open_position:
+            raise ConflictError("Close all exchange-backed positions before disconnecting Binance")
+        for connection in (await db.execute(select(ExchangeConnection).where(
+            ExchangeConnection.user_id == user.id,
+            ExchangeConnection.exchange_name == "BINANCE",
+        ))).scalars().all():
+            await db.delete(connection)
         await audit(db, user.id, "EXCHANGE_DISCONNECTED", resource_type="exchange_connection")
         await db.commit()
     return ok({"disconnected": True})

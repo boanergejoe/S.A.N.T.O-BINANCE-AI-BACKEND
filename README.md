@@ -95,6 +95,8 @@ Tests use SQLite and mocked Binance HTTP responses. They never execute real trad
 
 ## 7. Required secrets
 
-`SANTO_SERVICE_TOKEN`, `ALLOWED_ORIGINS`, `DATABASE_URL`, `JWT_JWKS_URL` (or `JWT_PUBLIC_KEY`, but never both), `JWT_ISSUER`, `EXCHANGE_CREDENTIALS_ENCRYPTION_KEY`. Optional: `JWT_AUDIENCE` (only for tokens with an `aud` claim), `BINANCE_API_KEY`, `BINANCE_API_SECRET`, `AI_API_KEY`, `REDIS_URL`.
+`SANTO_SERVICE_TOKEN`, `ALLOWED_ORIGINS`, `DATABASE_URL`, `JWT_JWKS_URL` (or `JWT_PUBLIC_KEY`, but never both), `JWT_ISSUER`, `EXCHANGE_CREDENTIALS_ENCRYPTION_KEY`. Optional: `JWT_AUDIENCE` (only for tokens with an `aud` claim), `AI_API_KEY`, `REDIS_URL`.
+
+Binance credentials are connected per user through the authenticated backend API and encrypted at rest; do not configure shared Binance keys in Render.
 
 Never place these in frontend code, `render.yaml`, GitHub, or chat messages.

@@ -6,7 +6,7 @@ from decimal import Decimal, ROUND_DOWN
 
 from app.core.exceptions import ExchangeError, ValidationError
 
-BANNED_PERMISSIONS = {"withdraw", "withdrawals", "isWithdrawEnabled"}
+BANNED_PERMISSIONS = {"withdraw", "withdrawals", "isWithdrawEnabled", "canWithdraw"}
 
 
 @dataclass

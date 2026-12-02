@@ -45,7 +45,8 @@ Swagger UI: `/docs` · OpenAPI: `/openapi.json` · ReDoc: `/redoc`
 ### Orders / Positions
 
 - `GET /api/v1/orders`, `POST /api/v1/orders`, `GET /api/v1/orders/{id}`, `POST /api/v1/orders/{id}/cancel`
-- `GET /api/v1/positions`, `GET /api/v1/positions/{id}`, `POST /api/v1/positions/{id}/close?price=...`
+- `GET /api/v1/positions`, `GET /api/v1/positions/{id}`, `POST /api/v1/positions/{id}/close`
+  (`price` is only used for simulated paper positions; real positions close at the Binance fill price)
 
 Order body: `symbol`, `market_type`, `side`, `order_type` (MARKET|LIMIT), `quantity`, `price`, `stop_loss`, `take_profit`, optional `idempotency_key`, `signal_id`. Any `user_id` field is ignored by design.
 
@@ -54,10 +55,10 @@ Order body: `symbol`, `market_type`, `side`, `order_type` (MARKET|LIMIT), `quant
 - `GET /api/v1/trades/history`, `/trades/performance`
 - `GET /api/v1/risk/report`, `/risk/settings`, `PUT /risk/settings`
 - `GET /api/v1/settings`, `PUT /api/v1/settings`
-- `GET /api/v1/exchange/status`, `POST /exchange/connect`, `POST /exchange/verify`, `DELETE /exchange/disconnect`
+- `GET /api/v1/exchange/status`, `POST /api/v1/exchange/connect`, `POST /api/v1/exchange/verify`, `DELETE /api/v1/exchange/disconnect`
 - `GET /api/v1/notifications`, `POST /notifications/{id}/read`
 - `GET /api/v1/reports/summary`, `/reports/strategy-performance`
 
 ## Status codes
 
-`200` success · `201` order created · `401` unauthenticated · `403` forbidden/risk rejected · `404` not found · `409` conflict/emergency stop · `422` validation · `429` rate limited · `503` not configured/data unavailable/exchange error.
+`200` success · `201` order created · `401` unauthenticated · `403` forbidden/risk rejected · `404` not found · `409` conflict/emergency stop · `422` validation · `429` rate limited · `502` exchange error · `503` not configured/data unavailable.

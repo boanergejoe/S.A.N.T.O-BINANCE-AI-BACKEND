@@ -49,14 +49,16 @@ Set these secrets in **both** web and worker dashboards:
 
 Do not set `JWT_PUBLIC_KEY`: it takes precedence and would bypass Clerk JWKS. If you switch to a PEM key instead, set `JWT_PUBLIC_KEY` only (with PEM headers or literal `\n` escapes) and remove `JWT_JWKS_URL`. `JWT_AUDIENCE` must be set only when your tokens include an `aud` claim; default Clerk session tokens do **not**, so leave it empty or setting it would reject valid tokens.
 
-Optional: `AI_PROVIDER=OPENAI_COMPATIBLE`, `AI_API_KEY`, `AI_MODEL`, `AI_BASE_URL`, `REDIS_URL`, `BINANCE_API_KEY`, `BINANCE_API_SECRET`.
+Optional: `AI_PROVIDER=OPENAI_COMPATIBLE`, `AI_API_KEY`, `AI_MODEL`, `AI_BASE_URL`, `REDIS_URL`.
+Binance credentials are entered per user through the authenticated Base44 backend function and stored encrypted; do not add a shared Binance key to Render.
 
 Keep safety values on the web and worker: `TRADING_MODE=PAPER`, `BINANCE_ENVIRONMENT=TESTNET`, `LIVE_TRADING_ENABLED=false`, `EXPLICIT_LIVE_AUTHORIZATION=false`, `WITHDRAWALS_ENABLED=false`, `FUTURES_ENABLED=false`, `AUTOMATIC_TRADING_ENABLED=false`. Use `RUN_BACKGROUND_WORKERS=false` on web (workers run in the worker service).
 
 ## 4. Verify deployment
 
 1. Wait for web service `Live`.
-2. Open `<Render web service URL>/health` and confirm `{"status":"success","data":{"status":"ok",...}}`.
+2. Open `<Render web service URL>/health` and confirm `status=ok`, `environment=production`, and `database=connected`.
+   If health reports `environment=development`, set `ENVIRONMENT=production` in the Render web and worker environments before continuing.
 3. Check `/docs` for OpenAPI UI.
 4. Test unauthorized request: `GET /api/v1/portfolio` without headers must return 401.
 5. Test authorized request with the Base44 assertion described in `BASE44_INTEGRATION.md`.

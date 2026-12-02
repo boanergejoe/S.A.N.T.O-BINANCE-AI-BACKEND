@@ -119,8 +119,18 @@ All successful responses: `{"status":"success","data":...,"meta":...}`. Errors: 
 | Notifications | `GET /api/v1/notifications`, `POST /{id}/read` |
 | Reports | `GET /api/v1/reports/summary`, `/strategy-performance` |
 
-Administrative actions (`risk/settings` PUT, bot controls, exchange connect, settings PUT) require role `OPERATOR` or `ADMIN` in the signed assertion. Issue those roles only from trusted Base44 backend code.
+PAPER/TESTNET preferences and Binance connection management are scoped to the authenticated user. Enabling LIVE/Futures or automatic LIVE trading requires role `OPERATOR` or `ADMIN` in the signed assertion, and remains subject to server-side safety gates.
 
 ## CORS
 
 Set `ALLOWED_ORIGINS` to the exact Base44 app origins (comma-separated). Browser requests are not the primary path; backend functions should call the API server-to-server.
+
+## Binance credential connection
+
+The authenticated Base44 backend function sends `POST /api/v1/exchange/connect` with
+`api_key`, `api_secret`, and `environment` (`TESTNET` or `PRODUCTION`). Never send
+the service token or Binance credentials from browser JavaScript. The API encrypts
+credentials at rest, verifies the key, and never returns either credential. Private
+account reads, orders, cancellations, and position closes use that user's verified
+connection. Live operations remain blocked unless the Render live-trading gates are
+explicitly enabled.

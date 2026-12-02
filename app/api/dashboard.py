@@ -4,10 +4,12 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from fastapi import APIRouter
+from sqlalchemy import select
 
 from app.api.router import ok
 from app.config import settings
 from app.dependencies import CurrentUser, DbDep, ensure_bot_status
+from app.database.models import ExchangeConnection
 from app.risk.drawdown_monitor import daily_loss
 from app.services.performance_service import performance_service
 from app.services.portfolio_service import portfolio_service
@@ -21,7 +23,17 @@ async def overview(user: CurrentUser, db: DbDep) -> dict:
     status = await ensure_bot_status(user.id, db)
     perf = await performance_service.summary(db, user.id)
     daily = await daily_loss(db, user.id)
-    connection = "PAPER_MODE" if portfolio["trading_mode"] == "PAPER" else "EXCHANGE_REQUIRED"
+    mode = portfolio["trading_mode"]
+    if mode == "PAPER":
+        connection = "PAPER_MODE"
+    else:
+        environment = "TESTNET" if mode == "TESTNET" else "PRODUCTION"
+        exchange = (await db.execute(select(ExchangeConnection).where(
+            ExchangeConnection.user_id == user.id,
+            ExchangeConnection.exchange_name == "BINANCE",
+            ExchangeConnection.environment == environment,
+        ))).scalars().first()
+        connection = exchange.connection_status if exchange else "NOT_CONFIGURED"
     return ok({
         "trading_mode": portfolio["trading_mode"],
         "bot_status": status.status,

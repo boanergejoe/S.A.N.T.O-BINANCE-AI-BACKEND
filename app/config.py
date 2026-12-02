@@ -32,8 +32,6 @@ class Settings(BaseSettings):
     identity_assertion_audience: str = "santo-backend"
 
     # Exchange / crypto
-    binance_api_key: str = ""
-    binance_api_secret: str = ""
     binance_environment: Literal["TESTNET", "PRODUCTION"] = "TESTNET"
     exchange_credentials_encryption_key: str = ""
 
@@ -97,6 +95,10 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _validate(self) -> "Settings":
+        if (
+            os.getenv("RENDER", "").lower() == "true" or os.getenv("RENDER_SERVICE_ID")
+        ) and self.environment != "production":
+            raise ValueError("ENVIRONMENT=production is required on Render")
         if self.trading_mode == "LIVE" and not (
             self.live_trading_enabled and self.explicit_live_authorization
         ):

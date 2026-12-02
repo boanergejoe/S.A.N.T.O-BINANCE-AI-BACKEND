@@ -7,11 +7,13 @@ from fastapi import APIRouter
 from sqlalchemy import select
 
 from app.api.router import ok, paginate
-from app.core.exceptions import DataUnavailableError, NotFoundError
-from app.database.models import TradingPosition
+from app.core.exceptions import DataUnavailableError, NotConfiguredError, NotFoundError
+from app.database.models import TradingOrder, TradingPosition
 from app.dependencies import CurrentUser, DbDep
 from app.exchange.binance_client import BinanceClient
+from app.exchange.user_credentials import user_binance_client
 from app.execution.position_manager import position_manager
+from app.execution.position_closer import close_exchange_position
 from app.intelligence.technical_analysis import to_decimal
 
 router = APIRouter(prefix="/positions", tags=["positions"])
@@ -59,16 +61,30 @@ async def close_position(position_id: int, user: CurrentUser, db: DbDep,
     if p.status != "OPEN":
         from app.core.exceptions import ConflictError
         raise ConflictError("Position is already closed")
-    if price is None:
-        client = BinanceClient()
+    if p.simulated:
+        if price is None:
+            client = BinanceClient()
+            try:
+                payload = await client.ticker_price(p.symbol, p.market_type)
+                price = to_decimal(payload["price"])
+            except Exception as exc:
+                raise DataUnavailableError(
+                    f"Cannot close position: market price unavailable ({type(exc).__name__})"
+                ) from exc
+            finally:
+                await client.aclose()
+        trade = await position_manager.close(db, p, price)
+    else:
+        order = (await db.execute(select(TradingOrder).where(
+            TradingOrder.id == p.order_id, TradingOrder.user_id == user.id
+        ))).scalar_one_or_none() if p.order_id else None
+        if order is None:
+            raise NotConfiguredError("Cannot determine the Binance environment for this position")
+        client = await user_binance_client(db, user.id, order.execution_mode)
         try:
-            payload = await client.ticker_price(p.symbol, p.market_type)
-            price = to_decimal(payload["price"])
-        except Exception as exc:
-            raise DataUnavailableError(f"Cannot close position: market price unavailable ({type(exc).__name__})") from exc
+            trade = await close_exchange_position(db, user, p, order, client)
         finally:
             await client.aclose()
-    trade = await position_manager.close(db, p, price)
     await db.commit()
     return ok({"position_id": p.id, "trade_id": trade.id, "exit_price": str(trade.exit_price),
                "realized_pnl": str(trade.realized_pnl), "simulated": trade.simulated})

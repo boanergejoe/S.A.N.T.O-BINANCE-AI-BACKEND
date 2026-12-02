@@ -58,6 +58,16 @@ async def test_settings_gate_rejects_live_mode(client):
     assert response.status_code == 409
 
 
+async def test_user_can_select_testnet_mode_for_their_own_account(client):
+    response = await client.put(
+        "/api/v1/settings",
+        headers=auth_headers(role="USER"),
+        json={"trading_mode": "TESTNET"},
+    )
+    assert response.status_code == 200
+    assert response.json()["data"]["trading_mode"] == "TESTNET"
+
+
 async def test_pagination_envelope(client):
     response = await client.get("/api/v1/orders?page=2&page_size=10", headers=auth_headers())
     data = response.json()["data"]
@@ -88,6 +98,19 @@ async def test_cors_rejects_unconfigured_origin(client):
         "Access-Control-Request-Method": "GET",
     })
     assert response.headers.get("access-control-allow-origin") is None
+
+
+async def test_cors_allows_base44_origin_and_exchange_headers(client):
+    response = await client.options("/api/v1/exchange/connect", headers={
+        "Origin": "https://test.base44.app",
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": (
+            "content-type,x-santo-service-token,x-santo-user-assertion"
+        ),
+    })
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == "https://test.base44.app"
+    assert "X-Santo-User-Assertion" in response.headers["access-control-allow-headers"]
 
 
 async def test_unknown_order_cancellation_requires_reconciliation(client, db, user):

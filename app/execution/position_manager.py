@@ -7,7 +7,7 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import ConflictError, NotFoundError
 from app.database.models import (
     CompletedTrade, PaperAccount, StrategyPerformance, TradingOrder, TradingPosition,
 )
@@ -36,9 +36,12 @@ class PositionManager:
         position.unrealized_pnl = paper_engine.unrealized(position, price)
 
     async def close(self, db: AsyncSession, position: TradingPosition, exit_price: Decimal,
-                    fees: Decimal = Decimal("0"), reason: str = "MANUAL") -> CompletedTrade:
+                    fees: Decimal = Decimal("0"), reason: str = "MANUAL",
+                    exchange_confirmed: bool = False) -> CompletedTrade:
         if position.status != "OPEN":
             raise NotFoundError("Position is not open")
+        if not position.simulated and not exchange_confirmed:
+            raise ConflictError("A real position must be closed through Binance")
         pnl = paper_engine.realized(position.side, to_decimal(position.entry_price),
                                     exit_price, to_decimal(position.quantity)) - fees
         trade = CompletedTrade(
@@ -85,16 +88,26 @@ class PositionManager:
         perf.win_rate = Decimal(perf.winning_trades) / Decimal(perf.total_trades) * 100
         perf.net_profit = to_decimal(perf.net_profit) + pnl
 
-    async def exit_if_triggered(self, db: AsyncSession, position: TradingPosition,
-                                price: Decimal) -> CompletedTrade | None:
+    @staticmethod
+    def exit_trigger(position: TradingPosition, price: Decimal) -> tuple[Decimal, str] | None:
         stop = to_decimal(position.stop_loss) if position.stop_loss else Decimal("0")
         target = to_decimal(position.take_profit) if position.take_profit else Decimal("0")
         long = position.side == "LONG"
         if stop > 0 and ((long and price <= stop) or (not long and price >= stop)):
-            return await self.close(db, position, stop, reason="STOP_LOSS")
+            return stop, "STOP_LOSS"
         if target > 0 and ((long and price >= target) or (not long and price <= target)):
-            return await self.close(db, position, target, reason="TAKE_PROFIT")
+            return target, "TAKE_PROFIT"
         return None
+
+    async def exit_if_triggered(self, db: AsyncSession, position: TradingPosition,
+                                price: Decimal) -> CompletedTrade | None:
+        if not position.simulated:
+            raise ConflictError("Real positions must be closed through Binance")
+        trigger = self.exit_trigger(position, price)
+        if trigger is None:
+            return None
+        exit_price, reason = trigger
+        return await self.close(db, position, exit_price, reason=reason)
 
 
 position_manager = PositionManager()

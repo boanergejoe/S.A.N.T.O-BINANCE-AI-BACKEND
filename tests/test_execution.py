@@ -151,7 +151,7 @@ async def test_submitted_limit_does_not_open_position(user, db, monkeypatch):
     manager = OrderManager(client=fake_client())
 
     async def fake_equity(*args, **kwargs):
-        return Decimal("50")
+        return Decimal("50"), Decimal("1")
 
     monkeypatch.setattr(manager, "_equity", fake_equity)
 

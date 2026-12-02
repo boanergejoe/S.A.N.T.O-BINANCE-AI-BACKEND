@@ -11,6 +11,9 @@ from app.core.exceptions import NotFoundError
 from app.database.models import TradingOrder
 from app.database.schemas import OrderCreate, OrderOut
 from app.dependencies import CurrentUser, DbDep
+from app.exchange.binance_futures import BinanceFuturesAdapter
+from app.exchange.binance_spot import BinanceSpotAdapter
+from app.exchange.user_credentials import user_binance_client
 from app.execution.order_manager import ExecutionRequest, order_manager
 
 router = APIRouter(prefix="/orders", tags=["orders"])
@@ -79,12 +82,16 @@ async def cancel_order(order_id: int, user: CurrentUser, db: DbDep) -> dict:
             )
         raise ConflictError(f"Order cannot be cancelled from status {order.status}")
     if not order.simulated and order.exchange_order_id:
-        from app.exchange.binance_client import BinanceClient
-        client = BinanceClient()
+        client = await user_binance_client(db, user.id, order.execution_mode)
         try:
-            market = "FUTURES" if order.market_type == "FUTURES" else "SPOT"
-            method = client.futures_cancel_order if market == "FUTURES" else client.spot_cancel_order
-            await method(order.symbol, order_id=order.exchange_order_id)
+            if order.market_type == "FUTURES":
+                await BinanceFuturesAdapter(client).cancel_order(
+                    order.symbol, order_id=order.exchange_order_id
+                )
+            else:
+                await BinanceSpotAdapter(client).cancel_order(
+                    order.symbol, order_id=order.exchange_order_id
+                )
         finally:
             await client.aclose()
     order.status = "CANCELLED"

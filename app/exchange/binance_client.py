@@ -50,8 +50,8 @@ class BinanceClient:
         timeout: float | None = None,
     ):
         self.environment = (environment or settings.binance_environment).upper()
-        self.api_key = api_key or settings.binance_api_key
-        self.api_secret = api_secret or settings.binance_api_secret
+        self.api_key = api_key
+        self.api_secret = api_secret
         self._owns_client = client is None
         self.client = client or httpx.AsyncClient(
             timeout=timeout or settings.request_timeout_seconds,
