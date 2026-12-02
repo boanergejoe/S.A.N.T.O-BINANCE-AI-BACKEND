@@ -23,8 +23,8 @@ async def lifespan(app: FastAPI):
     configure_logging(settings.log_level, json_output=settings.environment == "production")
     logger.info("S.A.N.T.O backend starting (mode=%s, environment=%s)",
                 settings.trading_mode, settings.environment)
-        from app.database.connection import init_db
-        await init_db()
+    from app.database.connection import init_db
+    await init_db()
     worker_tasks: list[asyncio.Task] = []
     if settings.run_background_workers:
         from app.workers.run import run_embedded
