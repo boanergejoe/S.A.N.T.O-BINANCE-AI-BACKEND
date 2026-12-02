@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import VALID_TRANSITIONS, settings
 from app.core.exceptions import SantoError
-from app.core.logging import logger
+from app.core.logging import logger, safe_exception_summary
 from app.database.connection import SessionFactory
 from app.database.models import AISignal, BotSettings, BotStatus, User, WorkerLease
 from app.dependencies import ensure_bot_settings, ensure_bot_status
@@ -162,7 +162,7 @@ class TradingWorker:
                                 await db.delete(row)
                             await db.commit()
             except Exception as exc:
-                logger.error("Trading worker loop error: %s", type(exc).__name__)
+                logger.error("Trading worker loop error: %s", safe_exception_summary(exc))
             await asyncio.sleep(self.poll_seconds)
 
 

@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.core.logging import logger
+from app.core.logging import logger, safe_exception_summary
 from app.database.connection import SessionFactory
 from app.database.models import BotStatus, TradingOrder, TradingPosition, User
 from app.dependencies import ensure_bot_status
@@ -98,7 +98,7 @@ class MonitoringWorker:
             try:
                 await self.tick()
             except Exception as exc:
-                logger.error("Monitoring worker error: %s", type(exc).__name__)
+                logger.error("Monitoring worker error: %s", safe_exception_summary(exc))
             await asyncio.sleep(self.poll_seconds)
 
 

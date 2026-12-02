@@ -4,9 +4,25 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
+from sqlalchemy.exc import ProgrammingError
 
+from app.core.logging import safe_exception_summary
 from app.database.models import BotStatus, WorkerLease
 from app.workers.trading_worker import _as_utc, acquire_lease, renew_lease
+
+
+def test_worker_error_summary_omits_sql_and_bound_values():
+    exc = ProgrammingError(
+        "SELECT * FROM exchange_connections WHERE encrypted_api_secret = %s",
+        {"encrypted_api_secret": "sensitive-value"},
+        Exception('relation "trading_positions" does not exist'),
+    )
+
+    summary = safe_exception_summary(exc)
+
+    assert 'relation "trading_positions" does not exist' in summary
+    assert "sensitive-value" not in summary
+    assert "SELECT" not in summary
 
 
 async def test_only_one_worker_holds_lease(user, db):

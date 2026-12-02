@@ -53,3 +53,18 @@ def configure_logging(level: str = "INFO", json_output: bool = False) -> None:
 
 
 logger = logging.getLogger("santo")
+
+
+def safe_exception_summary(exc: Exception) -> str:
+    """Include driver diagnostics without logging SQL statements or bound values."""
+    original = getattr(exc, "orig", None)
+    if original is None:
+        return type(exc).__name__
+
+    sqlstate = getattr(original, "sqlstate", None) or getattr(original, "pgcode", None)
+    lines = str(original).splitlines()
+    message = lines[0].strip()[:300] if lines else ""
+    label = type(exc).__name__
+    if sqlstate:
+        label = f"{label} [SQLSTATE {sqlstate}]"
+    return f"{label}: {message}" if message else label
